@@ -83,7 +83,12 @@ def scan_sources(root: Path) -> list:
     return sites
 
 
+ROUND = 256
+
+
 def module_bytes(nm: str, elf: Path) -> int:
+    """A module's load peak: the larger of its PRX file and its text + data + bss (`_end`), rounded up to 256 B, as
+    the module manager allocates it [cited: uOFW modulemgr.c:571, :1072; partition.c:562]."""
     out = subprocess.run([nm, str(elf)], check=True, capture_output=True, text=True).stdout
     syms = {}
     for line in out.splitlines():
@@ -93,7 +98,10 @@ def module_bytes(nm: str, elf: Path) -> int:
     if "_end" not in syms:
         raise ValueError(f"{elf}: no _end symbol")
     size = syms["_end"] - syms.get("__executable_start", 0)
-    return (size + PAGE - 1) // PAGE * PAGE
+    prx = elf.with_suffix(".prx")
+    if prx.exists():
+        size = max(size, prx.stat().st_size)
+    return (size + ROUND - 1) // ROUND * ROUND
 
 
 def main() -> int:
@@ -112,6 +120,12 @@ def main() -> int:
         if worst > limit:
             errors.append(f"pool {pool.lower()}: worst case {worst:,} B exceeds its limit {limit:,} B")
 
+    checks = {k: val for k, val in v.items() if k.startswith("RUBI_CHECK_")}
+    for name, val in sorted(checks.items()):
+        print(f"  {name} = {val:,}")
+        if val < 0:
+            errors.append(f"{name} is {val:,}: the inequality it states does not hold")
+
     sites = scan_sources(args.root)
     print(f"\n  allocation sites: {sum(1 for s in sites if s[3])} in the wrappers")
     for rel, n, call, ok in sites:
@@ -119,7 +133,7 @@ def main() -> int:
             errors.append(f"{rel}:{n}: {call} outside the ledger's wrappers ({', '.join(sorted(WRAPPERS))})")
 
     if args.module:
-        print("\n  module       needs (page-rounded _end)   declared")
+        print("\n  module       load peak (max(file, _end), 256 B)   declared")
     for spec in args.module:
         name, _, elf = spec.partition("=")
         if name not in MODULES:

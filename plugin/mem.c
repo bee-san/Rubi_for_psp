@@ -17,6 +17,8 @@ void rubi_mem_init(void)
 {
     uint32_t pages = ((uint32_t)(_end - __executable_start) + RUBI_PAGE - 1u) & ~(RUBI_PAGE - 1u);
     rubi_ledger_init(&g_rubi.ledger, items, RUBI_RESIDENT_ITEMS);
+    rubi_ledger_set_limit(&g_rubi.ledger, RUBI_POOL_KERNEL, RUBI_LIMIT_KERNEL);
+    rubi_ledger_set_limit(&g_rubi.ledger, RUBI_POOL_GAME, RUBI_LIMIT_GAME);
     if (rubi_ledger_take(&g_rubi.ledger, RUBI_ITEM_RESIDENT_MODULE, pages) != RUBI_LEDGER_OK)
         rubi_log("ledger: the module's %u B are over its %u B budget", (unsigned)pages, (unsigned)RUBI_BUDGET_RESIDENT_MODULE);
 }
@@ -24,14 +26,15 @@ void rubi_mem_init(void)
 SceUID rubi_thread_create(int item, const char *name, SceKernelThreadEntry entry, int prio, int stack)
 {
     SceUID th;
-    int rc = rubi_ledger_take(&g_rubi.ledger, item, (uint32_t)stack);
+    uint32_t counted = rubi_alloc_rounded((uint32_t)stack);
+    int rc = rubi_ledger_take(&g_rubi.ledger, item, counted);
     if (rc != RUBI_LEDGER_OK) {
-        rubi_log("ledger: %s refused (%d), %d B", name, rc, stack);
+        rubi_log("ledger: %s refused (%d), %u B", name, rc, (unsigned)counted);
         return rc;
     }
     th = sceKernelCreateThread(name, entry, prio, stack, 0, NULL);
     if (th < 0)
-        rubi_ledger_give(&g_rubi.ledger, item, (uint32_t)stack);
+        rubi_ledger_give(&g_rubi.ledger, item, counted);
     return th;
 }
 
@@ -39,6 +42,6 @@ int rubi_thread_delete(int item, SceUID thid, int stack)
 {
     int rc = sceKernelDeleteThread(thid);
     if (rc >= 0)
-        rubi_ledger_give(&g_rubi.ledger, item, (uint32_t)stack);
+        rubi_ledger_give(&g_rubi.ledger, item, rubi_alloc_rounded((uint32_t)stack));
     return rc;
 }

@@ -15,8 +15,14 @@ void rubi_ledger_init(RubiLedger *l, const RubiLedgerItem *items, int n)
     for (i = 0; i < RUBI_LEDGER_MAX_ITEMS; i++)
         l->current[i] = l->peak[i] = 0;
     for (i = 0; i < RUBI_POOLS; i++)
-        l->pool_current[i] = l->pool_peak[i] = 0;
+        l->pool_current[i] = l->pool_peak[i] = l->pool_limit[i] = 0;
     l->refused = 0;
+}
+
+void rubi_ledger_set_limit(RubiLedger *l, int pool, uint32_t limit)
+{
+    if (l && pool >= 0 && pool < RUBI_POOLS)
+        l->pool_limit[pool] = limit;
 }
 
 int rubi_ledger_take(RubiLedger *l, int item, uint32_t bytes)
@@ -31,6 +37,10 @@ int rubi_ledger_take(RubiLedger *l, int item, uint32_t bytes)
         return RUBI_LEDGER_E_OVER_BUDGET;
     }
     pool = l->items[item].pool;
+    if (l->pool_limit[pool] && (bytes > l->pool_limit[pool] || l->pool_current[pool] > l->pool_limit[pool] - bytes)) {
+        l->refused++;
+        return RUBI_LEDGER_E_OVER_POOL;
+    }
     l->current[item] = cur + bytes;
     if (l->current[item] > l->peak[item])
         l->peak[item] = l->current[item];

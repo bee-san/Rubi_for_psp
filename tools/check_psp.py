@@ -24,6 +24,10 @@ ALLOWED["ui"] = ALLOWED["resident"]
 NEWLIB = {"malloc", "_malloc_r", "free", "_free_r", "printf", "_printf_r", "sprintf", "fopen", "_sbrk", "sbrk",
           "_sbrk_r", "__sinit", "_impure_ptr"}
 FRAME_MAX = {"resident": 1024, "ui": 4096}
+# The syslib exports the module manager reads (NIDs: the first 4 bytes of SHA-1 of the name, little-endian):
+# module_start, module_stop, module_info, module_start_thread_parameter. A link with --gc-sections drops them.
+SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
+               "module_start_thread_parameter": 0x0F7C276C}
 
 
 def symbols(nm: str, elf: Path) -> dict:
@@ -45,6 +49,11 @@ def main() -> int:
     errors = []
     for name, elf in args.module:
         syms = symbols(args.nm, Path(elf))
+        prx = Path(elf).with_suffix(".prx")
+        blob = prx.read_bytes() if prx.exists() else Path(elf).read_bytes()
+        for export, nid in SYSLIB_NIDS.items():
+            if nid.to_bytes(4, "little") not in blob:
+                errors.append(f"{name}: {prx.name if prx.exists() else elf} does not export {export} (NID 0x{nid:08X})")
         libs = sorted(s[len("__stub_module_"):] for s in syms if s.startswith("__stub_module_"))
         print(f"  {name} ({elf}) imports: {', '.join(libs) or 'nothing'}")
         for lib in libs:

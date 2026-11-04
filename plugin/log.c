@@ -56,14 +56,15 @@ int rubi_log_flush(void)
     return rc;
 }
 
-/* At start, before the game runs: keep log.txt to its last 64 KiB [design §11]. */
+/* At start, before the game runs: a log.txt over 64 KiB becomes log.old.txt (replacing the older one), one rename
+ * and no copy (design §11). */
 void rubi_log_trim_at_start(void)
 {
-    char path[RUBI_PATH_MAX + 16];
-    SceIoStat st;
+    char path[RUBI_PATH_MAX + 16], old[RUBI_PATH_MAX + 16];
     rubi_path(path, sizeof(path), "log.txt");
-    memset(&st, 0, sizeof(st));
-    if (sceIoGetstat(path, &st) < 0 || st.st_size <= LOG_KEEP)
+    if (rubi_io_size(path) <= LOG_KEEP)
         return;
-    sceIoRemove(path); /* the skeleton drops the old log; keeping the tail needs a 64 KiB buffer we do not hold */
+    rubi_path(old, sizeof(old), "log.old.txt");
+    sceIoRemove(old);
+    sceIoRename(path, old);
 }

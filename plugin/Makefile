@@ -10,8 +10,10 @@ CFLAGS = -Os -G0 -Wall -Wextra -Werror -Wno-unused-parameter -fno-pic -fno-built
 ifeq ($(RUBI_SELFTEST),1)
 CFLAGS += -DRUBI_SELFTEST
 endif
-LDFLAGS = -Wl,--gc-sections -Wl,-Map=rubi.map
+# No --gc-sections: it drops .lib.ent, the syslib exports (module_start, module_start_thread_parameter).
+LDFLAGS = -Wl,-Map=rubi.map
 BUILD_PRX = 1
+PRX_EXPORTS = exports.exp
 USE_KERNEL_LIBC = 1
 USE_KERNEL_LIBS = 1
 LIBS = -lpspctrl_driver

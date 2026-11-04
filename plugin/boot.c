@@ -4,6 +4,7 @@
 #include <string.h>
 #include "rubi.h"
 #include "boot_guard.h"
+#include "../include/rubi_bootrec.h"
 
 #define RUBI_BOOT_API 1
 
@@ -11,12 +12,12 @@ static VjoBootRecord rec;
 
 static void write_record(void)
 {
-    char path[RUBI_PATH_MAX + 16], line[VJO_BOOT_RECORD_MAX];
-    int n = vjo_boot_format(&rec, line, sizeof(line));
+    char path[RUBI_PATH_MAX + 16], line[RUBI_BOOT_RECORD_BYTES];
+    int n = rubi_bootrec_fixed(&rec, line);
     if (n <= 0)
         return;
     rubi_path(path, sizeof(path), "boot.txt");
-    rubi_io_write(path, line, n);
+    rubi_io_write_in_place(path, line, n);
 }
 
 int rubi_boot_init(void)

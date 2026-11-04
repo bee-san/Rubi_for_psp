@@ -21,6 +21,7 @@ typedef struct {
     char dir[RUBI_PATH_MAX];     /* data directory, with its trailing slash */
     char disc_id[RUBI_DISCID_SIZE];
     int safe;                    /* this start is a safe one (no hooks, no thread) */
+    int ppsspp;                  /* the platform is PPSSPP (design §14): set before any probe */
     RubiLedger ledger;
 } RubiState;
 
@@ -35,15 +36,18 @@ void rubi_log_trim_at_start(void);
 int rubi_io_read(const char *path, void *buf, int cap);
 int rubi_io_write(const char *path, const void *buf, int len); /* truncates */
 int rubi_io_append(const char *path, const void *buf, int len);
+int rubi_io_write_in_place(const char *path, const void *buf, int len); /* no truncation (design §12) */
+int rubi_io_size(const char *path);                                     /* < 0 when absent */
 int rubi_io_exists(const char *path);
 void rubi_path(char *out, int cap, const char *name); /* g_rubi.dir + name */
 
-/* boot.c: the boot record (Rubi's decision, design §12). */
+/* boot.c: the boot record (Rubi's decision, design §12), a fixed 160 B overwritten in place. */
 int rubi_boot_init(void);          /* reads, decides, writes stage 1; returns 1 for a safe start */
 void rubi_boot_mark(int stage);    /* records a later stage (Rubi's numbering) and writes it */
-void rubi_boot_inert(void);        /* this start unloads itself on purpose */
+void rubi_boot_inert(void);        /* this start unloads itself on purpose: complete */
 
-/* probe.c: the partitions' free sizes into the log. */
+/* probe.c: the partitions' free sizes into the log (core/probe.c's rules: no free-size call for a missing partition). */
+int rubi_probe_detect_ppsspp(int args);
 void rubi_probe_log(const char *when);
 
 /* discid.c */

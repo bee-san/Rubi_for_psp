@@ -25,6 +25,16 @@ static int write_mode(const char *path, const void *buf, int len, int flags)
 }
 
 int rubi_io_write(const char *path, const void *buf, int len) { return write_mode(path, buf, len, PSP_O_TRUNC); }
+int rubi_io_write_in_place(const char *path, const void *buf, int len) { return write_mode(path, buf, len, 0); }
+
+int rubi_io_size(const char *path)
+{
+    SceIoStat st;
+    memset(&st, 0, sizeof(st));
+    if (sceIoGetstat(path, &st) < 0)
+        return -1;
+    return st.st_size > 0x7FFFFFFF ? 0x7FFFFFFF : (int)st.st_size;
+}
 int rubi_io_append(const char *path, const void *buf, int len) { return write_mode(path, buf, len, PSP_O_APPEND); }
 
 int rubi_io_exists(const char *path)

@@ -1,11 +1,13 @@
-# fakevn's EBOOT.BIN and its disc folder (a disc image as a directory, which PPSSPP boots as a UMD):
-#   make -C fakevn            -> disc/PSP_GAME/SYSDIR/EBOOT.BIN, disc/PSP_GAME/PARAM.SFO, disc/UMD_DATA.BIN
+# fakevn's disc folder (a disc image as a directory, which PPSSPP boots as a UMD), and the same program as a
+# homebrew EBOOT.PBP (no disc: the plugin must stay inert there):
+#   make -C fakevn            -> disc/PSP_GAME/SYSDIR/EBOOT.BIN, disc/PSP_GAME/PARAM.SFO, disc/UMD_DATA.BIN, EBOOT.PBP
 TARGET = fakevn
 OBJS = main.o
 CFLAGS = -O2 -G0 -Wall -Wextra -Werror
 BUILD_PRX = 1
 LIBS =
-EXTRA_TARGETS = disc
+EXTRA_TARGETS = disc EBOOT.PBP
+PSP_EBOOT_TITLE = fakevn
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 
@@ -21,4 +23,4 @@ disc: $(TARGET).prx
 
 clean: clean-disc
 clean-disc:
-	rm -rf disc pages.h
+	rm -rf disc pages.h EBOOT.PBP PARAM.SFO

@@ -47,6 +47,9 @@ def main() -> int:
     r = ledger(tree(over, {}))
     expect(r.returncode == 1 and "pool game: worst case 4,096 B exceeds its limit 1,024 B" in r.stdout,
            "a pool over its limit fails", r.stdout)
+    neg = BUDGET.replace("#define RUBI_BUDGET_OCR_MODEL 819792u", "#define RUBI_BUDGET_OCR_MODEL 100u")
+    r = ledger(tree(neg, {}))
+    expect(r.returncode == 1 and "RUBI_CHECK_OCR_IS_LARGEST_JOB is" in r.stdout, "a negative RUBI_CHECK_ fails", r.stdout)
     bad = BUDGET.replace("#define RUBI_LIMIT_GAME RUBI_PAGE", "#define RUBI_LIMIT_GAME sizeof(int)")
     r = ledger(tree(bad, {}))
     expect(r.returncode != 0, "non-arithmetic budget expressions are rejected", r.stdout + r.stderr)

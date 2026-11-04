@@ -43,6 +43,23 @@ int main(void)
     CHECK(l.n == RUBI_LEDGER_MAX_ITEMS);
     rubi_ledger_init(&l, items, -3);
     CHECK(l.n == 0 && rubi_ledger_take(&l, 0, 1) == RUBI_LEDGER_E_UNKNOWN);
+    /* pool limits: a take within its item's budget is still refused over the pool's limit */
+    {
+        static const RubiLedgerItem two[] = {{"a", RUBI_POOL_EXTRA, 1000}, {"b", RUBI_POOL_EXTRA, 1000}};
+        RubiLedger p;
+        rubi_ledger_init(&p, two, 2);
+        rubi_ledger_set_limit(&p, RUBI_POOL_EXTRA, 1500);
+        CHECK(rubi_ledger_take(&p, 0, 1000) == RUBI_LEDGER_OK);
+        CHECK(rubi_ledger_take(&p, 1, 600) == RUBI_LEDGER_E_OVER_POOL);
+        CHECK(rubi_ledger_current(&p, 1) == 0 && rubi_ledger_pool_current(&p, RUBI_POOL_EXTRA) == 1000);
+        CHECK(rubi_ledger_take(&p, 1, 500) == RUBI_LEDGER_OK);
+        CHECK(rubi_ledger_pool_current(&p, RUBI_POOL_EXTRA) == 1500 && p.refused == 1);
+        rubi_ledger_give(&p, 0, 1000);
+        CHECK(rubi_ledger_take(&p, 1, 400) == RUBI_LEDGER_OK);
+        rubi_ledger_set_limit(&p, 9, 1); /* ignored */
+        CHECK(rubi_alloc_rounded(1) == 256 && rubi_alloc_rounded(256) == 256 && rubi_alloc_rounded(257) == 512);
+        CHECK(rubi_alloc_rounded(0) == 0 && rubi_alloc_rounded(0xFFFFFFFFu) == 0xFFFFFFFFu);
+    }
     rubi_ledger_give(NULL, 0, 1);
     CHECK(rubi_ledger_take(NULL, 0, 1) == RUBI_LEDGER_E_UNKNOWN);
     DONE();

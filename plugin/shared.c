@@ -4,4 +4,6 @@
 #include "../core/fmt.c"
 #include "../core/discid.c"
 #include "../core/paths.c"
+#include "../core/probe.c"
+#include "../core/bootrec.c"
 #include "../third_party/Rubi_for_vita/core/boot_guard.c"

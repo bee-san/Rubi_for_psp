@@ -36,7 +36,7 @@ class Run:
         return p.read_text("utf-8", "replace") if p.exists() else ""
 
 
-def boot(args, seed: dict, timeout_s: int = 30) -> Run:
+def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False) -> Run:
     home = Path(tempfile.mkdtemp(prefix="rubi-ppsspp-"))
     d = home / ".ppsspp" / "PSP" / "PLUGINS" / "rubi"
     d.mkdir(parents=True)
@@ -45,7 +45,13 @@ def boot(args, seed: dict, timeout_s: int = 30) -> Run:
     (d / "config.ini").write_text("enabled = on\n")
     for name, content in seed.items():
         (d / name).write_text(content)
-    cmd = [str(args.ppsspp), f"--timeout={timeout_s}", str(Path(args.disc).resolve())]
+    target = str(Path(args.disc).resolve())
+    if homebrew:  # the same program as a homebrew EBOOT.PBP on the Memory Stick: no disc0:
+        g = home / ".ppsspp" / "PSP" / "GAME" / "FAKEVN"
+        g.mkdir(parents=True)
+        shutil.copy(Path(args.disc).resolve().parent / "EBOOT.PBP", g / "EBOOT.PBP")
+        target = str(g / "EBOOT.PBP")
+    cmd = [str(args.ppsspp), f"--timeout={timeout_s}", target]
     p = subprocess.run(cmd, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_s + 60)
     return Run(home, p.returncode, p.stdout.decode("utf-8", "replace"))
@@ -61,17 +67,20 @@ def check(cond, msg, run: Run):
 
 
 def test_normal_start(args):
-    """A first start: normal mode, the game identified, the partitions probed, stage ok reached."""
+    """A first start: normal mode, the game and the platform identified, the distinct partitions probed, stage ok."""
     r = boot(args, {})
     log, rec = r.text("log.txt"), r.text("boot.txt")
-    check("Rubi for PSP" in log and "game FAKE00001" in log, "no start line naming FAKE00001", r)
+    check("Rubi for PSP" in log and "game FAKE00001, platform PPSSPP" in log, "no start line naming FAKE00001 on PPSSPP", r)
+    probed = re.findall(r"memprobe start p(\d+):", log)
+    check(probed == ["1", "2", "4", "5", "8", "9", "11"], f"the distinct partitions only, in order: {probed}", r)
     check(re.search(r"memprobe start p1: free \d+, largest \d+", log), "no memprobe line for P1", r)
     check(re.search(r"memprobe start p9: none \(0x800200d2\)", log), "P9 should not exist under PPSSPP", r)
-    check("ledger: kernel" in log, "no ledger line", r)
+    check("ledger: kernel" in log and "stack 8192" in log, "no ledger line with RubiMain's 8 KiB", r)
     f = boot_fields(rec)
     check(rec.startswith("vjoboot1 ") and f.get("mode") == "0" and f.get("stage") == "4" and f.get("seq") == "1",
           "boot.txt should say seq=1 mode=0 stage=4", r)
-    check("memprobe ok p1" in log, "the self-test build should log the probe again at ok", r)
+    check(len((r.dir / "boot.txt").read_bytes()) == 160 and rec.endswith("\n"), "boot.txt must be 160 B", r)
+    check("memprobe 10s p1" in log, "the self-test build should log the probe again after 10 s", r)
     return r
 
 
@@ -103,7 +112,37 @@ def test_sticky_safe(args):
     return r
 
 
-TESTS = [test_normal_start, test_safe_after_incomplete, test_normal_after_safe, test_sticky_safe]
+def test_homebrew_inert(args):
+    """No disc ID (a homebrew EBOOT.PBP on the Memory Stick): inert, the record complete, nothing probed."""
+    r = boot(args, {}, homebrew=True)
+    log, f = r.text("log.txt"), boot_fields(r.text("boot.txt"))
+    check("game none" in log and "no disc ID" in log, "no 'no disc ID' line", r)
+    check("memprobe" not in log and "ledger:" not in log, "an inert start must not probe or allocate", r)
+    check(f.get("inert") == "1" and f.get("mode") == "0", "boot.txt should say mode=0 inert=1", r)
+    return r
+
+
+def test_record_in_place(args):
+    """boot.txt is overwritten in place: a longer old file keeps its size, and the record is read back."""
+    old = "vjoboot1 seq=3 mode=0 stage=4 inert=0 fault=0 failures=0 api=1 prev=0/4/0/0\n" + "#" * 300 + "\n"
+    r = boot(args, {"boot.txt": old})
+    raw = (r.dir / "boot.txt").read_bytes()
+    f = boot_fields(raw[:160].decode())
+    check(len(raw) == len(old.encode()) and raw[159:160] == b"\n", "boot.txt must keep its size (in place)", r)
+    check(f.get("seq") == "4" and f.get("stage") == "4", "boot.txt should say seq=4 stage=4", r)
+    return r
+
+
+def test_log_rotation(args):
+    """A log.txt over 64 KiB becomes log.old.txt at start; the new log.txt has this start's lines."""
+    r = boot(args, {"log.txt": "old line\n" * 8000})
+    check((r.dir / "log.old.txt").exists() and r.text("log.old.txt").startswith("old line"), "no log.old.txt", r)
+    check(r.text("log.txt").lstrip().startswith("[") and "old line" not in r.text("log.txt"), "log.txt not rotated", r)
+    return r
+
+
+TESTS = [test_normal_start, test_safe_after_incomplete, test_normal_after_safe, test_sticky_safe, test_homebrew_inert,
+         test_record_in_place, test_log_rotation]
 
 
 def main():
