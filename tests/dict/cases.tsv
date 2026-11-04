@@ -1,0 +1,36 @@
+# The dictionary's cases (ui/dict_selftest.h has the format): run by host/tests/test_dict.c on the host and by the
+# self-test module (ui/dicttest) in PPSSPP (tests/ppsspp/dict.py), against the test dictionaries
+# tools/make_dict_fixture.py builds. The expected columns are the results of Rubi for Vita's own code (its lookups,
+# its rules, its reads), checked by hand where they say something about the PSP: the same on the host and the PSP.
+# Fields are tab-separated; "\n" in a text is a line break.
+config	local_dictionaries	plaintext.vjdict,vndb-names.vjdict
+config	names_first	auto
+# kind	id	text	at	span	spelling	reading	reads
+lookup	open-first	今日は学校へ行って、それから図書館で本を読んだ。		今日は	今日は	こんにちは	11
+lookup	godan-te	今日は学校へ行って、それから図書館で本を読んだ。	行って	行って	行く	いく	10
+lookup	longest	今日は学校へ行って、それから図書館で本を読んだ。	図書館	図書館	図書館	としょかん	9
+lookup	godan-past	今日は学校へ行って、それから図書館で本を読んだ。	読んだ	読んだ	読む	よむ	9
+lookup	boundary	今日は学校へ行って、それから図書館で本を読んだ。	、				0
+lookup	ichidan-polite	ケーキを食べました。	食べました	食べました	食べる	たべる	9
+lookup	ichidan-chain	食べられなかったケーキは、冷蔵庫にしまっておこう。	食べられなかった	食べられなかった	食べる	たべる	9
+lookup	godan-chain	食べられなかったケーキは、冷蔵庫にしまっておこう。	しまっておこう	しまっておこう	しまう	-	9
+lookup	te-iru	窓の外では、桜の花びらが静かに散っていた。	散っていた	散っていた	散る	ちる	9
+lookup	stacked-name	窓の外では、桜の花びらが静かに散っていた。	桜	桜	桜	さくら	15
+lookup	na-adjective	窓の外では、桜の花びらが静かに散っていた。	静かに	静か	静か	しずか	9
+lookup	quote	「明日も晴れるといいね」と彼女は言った。	晴れる	晴れる	晴れる	はれる	9
+lookup	godan-ta	「明日も晴れるといいね」と彼女は言った。	言った	言った	言う	いう	9
+lookup	name-first	なぎさが来た。		なぎさ	なぎさ	-	16
+lookup	word-first	わたしは本を読む。		わたし	私	わたし	17
+lookup	vk	なぎさが来た。	来た	来た	来る	くる	9
+lookup	miss	ぬるぽ					2
+lookup	joined-lines	今日は学校へ行って、それから図書\n館で本を読んだ。	図書	図書\n館	図書館	としょかん	9
+lookup	long-entry	長文	長文	長文	長文	ちょうぶん	9
+lookup	end	本	本	本	本	ほん	8
+# kind	id	text	expected
+readings	fakevn-1	今日は学校へ行って、それから図書館で本を読んだ。	学校[がっこう] 行[い] 図書館[としょかん] 本[ほん] 読[よ]
+readings	fakevn-2	「明日も晴れるといいね」と彼女は言った。	晴[は] 彼女[かのじょ] 言[い]
+readings	fakevn-3	窓の外では、桜の花びらが静かに散っていた。	窓[まど] 外[そと] 桜[さくら] 花[はな] 静[しず] 散[ち]
+readings	fakevn-4	食べられなかったケーキは、冷蔵庫にしまっておこう。	食[た] 冷蔵庫[れいぞうこ]
+readings	page	今日は学校へ行って、それから図書館で本を読んだ。「明日も晴れるといいね」と彼女は言った。窓の外では、桜の花びらが静かに散っていた。	学校[がっこう] 行[い] 図書館[としょかん] 本[ほん] 読[よ] 晴[は] 彼女[かのじょ] 言[い] 窓[まど] 外[そと] 桜[さくら] 花[はな] 静[しず] 散[ち]
+readings	lines	彼女\n今日は学校へ行って、それから図書\n館で本を読んだ。時々三本の桜を見る。	彼女[かのじょ] 学校[がっこう] 行[い] 本[ほん] 読[よ] 時々[ときどき] 桜[さくら]
+readings	names	一樹は私の本を読む。	私[わたし] 本[ほん] 読[よ]

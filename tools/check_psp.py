@@ -47,8 +47,9 @@ THREAD_CREATE = re.compile(r"rubi_thread_create(?:_in)?\s*\(\s*[A-Z0-9_]+\s*,\s*
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
                "module_start_thread_parameter": 0x0F7C276C}
 
-# Indirect calls, by caller: the functions each may call through a pointer. An indirect call not listed fails the
-# chain check (its depth would be unknown); add its targets here when you add one.
+# Indirect calls, by caller (its name without GCC's .isra/.part/.constprop suffixes): the functions each may call
+# through a pointer. An indirect call not listed fails the chain check (its depth would be unknown); add its targets
+# here when you add one.
 INDIRECT = {
     "rubi_probe": ["query", "total_free", "max_free", "line"],
     "rubi_probe_is_ppsspp": ["query"],
@@ -57,6 +58,31 @@ INDIRECT = {
     "rubi_partition_check": ["query"],
     "query_parts": ["query"],
     "free_line": ["total_free", "max_free"],
+    # The dictionary (ui/dict.c, ui/readings.c): Rubi's core/local_dict.c calls VjoPlatform.file_open and the VjoFile
+    # callbacks, which are ui/dict_io.c's on the PSP; ui/ calls VjoPlatform.now_us.
+    "open_file": ["io_open"],
+    "cached_page": ["io_read"],
+    "read_entry": ["io_read"],
+    "vjo_local_read_page": ["io_read", "io_close"],
+    "close_dictionaries": ["io_close"],
+    "vjo_local_session_close": ["io_close"],
+    "rubi_dict_lookup": ["io_now_us"],
+    "rubi_readings_step": ["io_now_us"],
+    # Rubi's core/sentence_reading.c: the caller's stop callback (VjoReadingStats.stopped: the self-test's stopper),
+    # its trace callback (never set on the PSP: no call), and core/sentence_reading.c's and core/furigana.c's tables
+    # of the readings that change with conjugation (kuru, ii, yuku: leaves)
+    "stopping": ["stopper"],
+    "parse": [],
+    "word_rubies": ["kuru", "ii", "yuku"],
+    "vjo_furigana_rubies": ["kuru", "ii", "yuku"],
+    # the dictionary's self-test (ui/dict_selftest.c): its log callback, ui/dicttest/main.c's
+    "say": ["log_line"],
+}
+# Recursion the code bounds itself, by the function's .ci title suffix: how many calls of itself may nest inside its
+# first one. Any other recursion fails the chain check.
+RECURSION = {
+    "sentence_reading.c:parse": 4,  # Rubi's MAX_DEPTH (core/sentence_reading.c: parse is called with depth + 1 < 4)
+    "sentence_reading.c:fit": 64,   # each call is one character further into a word of at most WORD_MAX (64)
 }
 
 NODE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"]*)"')
@@ -95,12 +121,24 @@ def load_callgraph(dirs):
     return size, edges, dynamic, by_name
 
 
+def bare(name):
+    """A function's name without GCC's clone suffixes (parse.isra.0 -> parse)."""
+    return re.sub(r"\.(isra|part|constprop|cold|lto_priv)(\.\d+)?", "", name)
+
+
+def recursion_limit(title):
+    for suffix, limit in RECURSION.items():
+        if bare(title).endswith("/" + suffix) or bare(title) == suffix:
+            return limit
+    return None
+
+
 def worst_chain(fn, graph, stack=()):
     """(bytes of our frames, calls the firmware, path) of the deepest chain from fn."""
     size, edges, _, by_name = graph
     title = fn if fn in size else by_name.get(fn, fn)
     if title == "__indirect_call":
-        caller = stack[-1].split(":")[-1] if stack else ""
+        caller = bare(stack[-1].split(":")[-1]) if stack else ""
         if caller not in INDIRECT:
             raise ValueError("an indirect call not in check_psp.py's INDIRECT: " + " -> ".join(stack))
         best = (0, False, [])
@@ -110,7 +148,11 @@ def worst_chain(fn, graph, stack=()):
                 best = (d, best[1] or fw, p)
         return best
     if title in stack:
-        raise ValueError("recursion: " + " -> ".join(stack + (title,)))
+        limit = recursion_limit(title)
+        if limit is None:
+            raise ValueError("recursion: " + " -> ".join(stack + (title,)))
+        if stack.count(title) > limit:
+            return 0, False, []  # the code does not nest it deeper (RECURSION)
     if title not in size:
         return 0, True, [f"{fn} (firmware or external)"]
     best = (0, False, [])
