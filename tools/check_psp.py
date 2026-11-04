@@ -47,18 +47,20 @@ THREAD_CREATE = re.compile(r"rubi_thread_create(?:_in)?\s*\(\s*[A-Z0-9_]+\s*,\s*
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
                "module_start_thread_parameter": 0x0F7C276C}
 
-# Indirect calls, by caller: the functions each may call through a pointer. A caller is named by its name without GCC's
-# .isra/.part/.constprop suffixes; a static one may be named with its file too ("file.c:name"), which is then matched
-# first, so that another file's static function of the same name is not taken for it. An indirect call not listed fails
-# the chain check (its depth would be unknown); add its targets here when you add one.
+# Indirect calls, by caller: the functions each may call through a pointer. A function (caller or target) is named by
+# its name without GCC's .isra/.part/.constprop suffixes; a static one may be named with its file too ("file.c:name"),
+# which matches only that file's. A caller named so is matched first. A target named by its name alone counts as the
+# deepest of the module's functions with that name. An indirect call not listed fails the chain check (its depth would be
+# unknown), and so does a listed target the module has no function of (it would count as 0 B); add an indirect call's
+# targets here when you add one.
 INDIRECT = {
     "rubi_probe": ["query", "total_free", "max_free", "line"],
     "rubi_probe_is_ppsspp": ["query"],
     # the debug build's probe (core/partition.c, plugin/debug/dprobe.c), through plugin/probe.c's ops
     "rubi_probe_compact": ["query", "total_free", "max_free"],
     "rubi_partition_check": ["query"],
-    "query_parts": ["query"],
-    "free_line": ["total_free", "max_free"],
+    "dprobe.c:query_parts": ["query"],
+    "dprobe.c:free_line": ["total_free", "max_free"],
     # The dictionary (ui/dict.c, ui/readings.c): Rubi's core/local_dict.c calls VjoPlatform.file_open and the VjoFile
     # callbacks, which are ui/dict_io.c's on the PSP; ui/ calls VjoPlatform.now_us.
     "local_dict.c:open_file": ["io_open"],
@@ -75,8 +77,8 @@ INDIRECT = {
     # conjugation (kuru, ii, yuku: leaves)
     "sentence_reading.c:stopping": ["stopper"],
     "sentence_reading.c:parse": ["stopper"],
-    "sentence_reading.c:word_rubies": ["kuru", "ii", "yuku"],
-    "vjo_furigana_rubies": ["kuru", "ii", "yuku"],
+    "sentence_reading.c:word_rubies": ["sentence_reading.c:kuru", "sentence_reading.c:ii", "sentence_reading.c:yuku"],
+    "vjo_furigana_rubies": ["furigana.c:kuru", "furigana.c:ii", "furigana.c:yuku"],
     # the dictionary's self-test (ui/dict_selftest.c): its log callback, ui/dicttest/main.c's
     "dict_selftest.c:say": ["log_line"],
 }
@@ -138,6 +140,20 @@ def indirect_targets(caller):
     return INDIRECT.get(b.split(":")[-1])
 
 
+def named(title, name):
+    """Whether the function titled title ("path/file.c:fn" for a static one, "fn" for a global) is INDIRECT's name:
+    "file.c:fn" (that file's only) or "fn" (any file's)."""
+    b = bare(title)
+    if ":" in name:
+        return b.endswith("/" + name) or b == name
+    return b.split(":")[-1] == name
+
+
+def target_titles(name, graph):
+    """Every title of the module's call graph that INDIRECT's target name names (named() above)."""
+    return sorted(t for t in graph[0] if named(t, name))
+
+
 def recursion_limit(title):
     for suffix, limit in RECURSION.items():
         if bare(title).endswith("/" + suffix) or bare(title) == suffix:
@@ -155,9 +171,14 @@ def worst_chain(fn, graph, stack=()):
             raise ValueError("an indirect call not in check_psp.py's INDIRECT: " + " -> ".join(stack))
         best = (0, False, [])
         for target in targets:
-            d, fw, p = worst_chain(target, graph, stack)
-            if d >= best[0]:
-                best = (d, best[1] or fw, p)
+            titles = target_titles(target, graph)
+            if not titles:
+                raise ValueError(f"INDIRECT's target {target} is no function of this module (it would count as 0 B): "
+                                 + " -> ".join(stack))
+            for t in titles:  # the deepest of the functions it may name
+                d, fw, p = worst_chain(t, graph, stack)
+                if d >= best[0]:
+                    best = (d, best[1] or fw, p)
         return best
     if title in stack:
         limit = recursion_limit(title)
