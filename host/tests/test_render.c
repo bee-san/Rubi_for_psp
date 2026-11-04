@@ -335,9 +335,74 @@ static void damage_merges(void)
     CHECK(area > 0 && area <= (int64_t)(20 * 19 + 4) * (3 * 19 + 2));
 }
 
+/* Rectangles far outside what the overlay passes (UBSan checks the sums): an outline whose far edges are past any
+ * canvas draws exactly the edges on it; a damage rectangle near INT_MIN merged with a screen one keeps covering it. */
+static void extreme_rectangles(void)
+{
+    static uint32_t before[STRIDE * H + 8];
+    RubiFb fb = make(RUBI_PIX_8888, buf, W, H, STRIDE);
+    RubiCanvas c;
+    RubiRect box;
+    RubiDamage d;
+    rubi_canvas_init(&c, &fb);
+    pattern(&fb, 13);
+    memcpy(before, buf, sizeof(before));
+    rubi_outline(&c, rect(0x7FFFFFF0, 0x7FFFFFF0, 0x7FFFFFFF, 0x7FFFFFFF), 0xFFFFFF); /* all off the canvas */
+    rubi_outline(&c, rect(-0x7FFFFFFF, -0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF), 0xFFFFFF);
+    CHECK(changed(&fb, before, &box) == 0);
+    /* left and top edges on the canvas, the far ones beyond it: two lines */
+    rubi_outline(&c, rect(3, 2, 0x7FFFFFFF, 0x7FFFFFFF), 0xFFFFFF);
+    CHECK(changed(&fb, before, &box) == (W - 3) + (H - 2) - 1 && box.x == 3 && box.y == 2);
+    rubi_damage_clear(&d);
+    rubi_damage_add(&d, rect(-0x7FFFFFFF, 0, 0x7FFFFFFF, 10));
+    rubi_damage_add(&d, rect(0, 0, 480, 272));
+    {
+        int in = 0;
+        for (int i = 0; i < d.n; i++)
+            in |= d.r[i].x <= 0 && d.r[i].x + d.r[i].w >= 480 && d.r[i].y <= 0 && d.r[i].y + d.r[i].h >= 272;
+        CHECK(in); /* the screen stays covered */
+    }
+    /* random lists mixing screen rectangles and huge ones: every screen pixel of every rectangle added stays covered
+     * (sampled at its corners and centre, clipped to the screen) */
+    {
+        uint32_t rng = 0xD00Du;
+        int lost = 0;
+        for (int round = 0; round < 20000; round++) {
+            RubiRect added[12];
+            int n = 2 + (int)(rng % 10);
+            rubi_damage_clear(&d);
+            for (int i = 0; i < n; i++) {
+                rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5;
+                if (rng % 4 == 0) /* far off, reaching onto the screen */
+                    added[i] = rect(-0x7FFFFF00 + (int)(rng % 256), (int)(rng >> 8) % 272, 0x7FFFFF00, 1 + (int)(rng >> 16) % 50);
+                else
+                    added[i] = rect((int)(rng % 480), (int)(rng >> 9) % 272, 1 + (int)(rng >> 18) % 60, 1 + (int)(rng >> 24) % 40);
+                rubi_damage_add(&d, added[i]);
+            }
+            for (int i = 0; i < n; i++) {
+                RubiRect on = rubi_rect_and(added[i], rect(0, 0, 480, 272));
+                int px[5], py[5];
+                if (rubi_rect_empty(on))
+                    continue;
+                px[0] = on.x, py[0] = on.y, px[1] = on.x + on.w - 1, py[1] = on.y, px[2] = on.x, py[2] = on.y + on.h - 1;
+                px[3] = on.x + on.w - 1, py[3] = on.y + on.h - 1, px[4] = on.x + on.w / 2, py[4] = on.y + on.h / 2;
+                for (int k = 0; k < 5; k++) {
+                    int in = 0;
+                    for (int j = 0; j < d.n; j++)
+                        in |= (int64_t)px[k] >= d.r[j].x && (int64_t)px[k] < (int64_t)d.r[j].x + d.r[j].w &&
+                              (int64_t)py[k] >= d.r[j].y && (int64_t)py[k] < (int64_t)d.r[j].y + d.r[j].h;
+                    lost += !in;
+                }
+            }
+        }
+        CHECK(lost == 0);
+    }
+}
+
 int main(void)
 {
     pixels_round_trip();
+    extreme_rectangles();
     goldens();
     clipping_at_every_edge();
     dimming_blending_and_restore();

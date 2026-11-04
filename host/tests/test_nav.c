@@ -114,8 +114,12 @@ static void rows_and_columns(void)
     frame_x(RUBI_BTN_UP, 128, 128, 0, &r);
     CHECK(r.cursor == 2 * 3 && !(r.actions & RUBI_ACT_EARLIER));
     frame(0);
-    /* Up on the top row: this game's earlier line (guide.md, line history) */
+    /* Up on the top row: this game's earlier line (guide.md, line history); the nub's up asks for nothing (Rubi's
+     * overlay: the d-pad's only) */
     CHECK(frame(RUBI_BTN_UP) & RUBI_ACT_EARLIER);
+    frame(0);
+    for (int i = 0; i < 30; i++)
+        CHECK(!(frame_x(0, 128, 0, 0, NULL) & (RUBI_ACT_EARLIER | RUBI_ACT_MOVED)));
     frame(0);
     /* Down on the current text's last row asks for nothing; on an earlier line's, for the line after */
     rubi_nav_text(&nav, s, strlen(s), 35 * 3, 0);
@@ -155,6 +159,14 @@ static void dpad_repeat(void)
     for (int i = 0; i < 100; i++)
         moves += (frame_x(RUBI_BTN_RIGHT, 128, 128, 0, &r) & RUBI_ACT_MOVED) != 0;
     CHECK(moves == 8);
+    frame(0);
+    /* the first repeat comes at 0.35 s after the press, not before: frames 10 ms apart, the press at frame 0 */
+    open_on(s, 0, 0);
+    moves = 0;
+    for (int i = 0; i <= 34; i++) /* 0 .. 340 ms */
+        moves += (frame(RUBI_BTN_RIGHT) & RUBI_ACT_MOVED) != 0;
+    CHECK(moves == 1);
+    CHECK(frame(RUBI_BTN_RIGHT) & RUBI_ACT_MOVED); /* 350 ms */
     frame(0);
     /* Up/Down repeat every 150 ms: 9 rows of a held Down are not there, so count on a long text's rows */
     {
@@ -342,7 +354,7 @@ static void box_drawer(void)
     CHECK(x == 242 && y == 137);
     /* Enter: the first corner; a box under 16 x 16 refused, shown as refused, the drawer stays */
     tap(RUBI_BTN_CIRCLE);
-    CHECK(nav.box.anchored);
+    CHECK(nav.box.corner);
     for (int i = 0; i < 10; i++)
         tap(RUBI_BTN_RIGHT);
     frame_x(RUBI_BTN_CIRCLE, 128, 128, 0, &r);
@@ -350,9 +362,37 @@ static void box_drawer(void)
     frame(0);
     tap(RUBI_BTN_RIGHT); /* the size changed: no longer the refused one */
     CHECK(!rubi_box_refused(&nav.box));
+    /* the minimum each way: 15 x 20 and 20 x 15 refused, 16 x 16 drawn (rubi_box_update on its own) */
+    {
+        RubiBoxDraw b;
+        RubiRect got;
+        static const struct {
+            int w, h, ok;
+        } sizes[] = {{15, 20, 0}, {20, 15, 0}, {15, 15, 0}, {16, 16, 1}, {16, 40, 1}, {1, 1, 0}};
+        for (unsigned k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
+            uint64_t t = 0;
+            rubi_box_begin(&b, 1, t);
+            rubi_box_update(&b, RUBI_BTN_CIRCLE, RUBI_BTN_CIRCLE, RUBI_BTN_CIRCLE, RUBI_BTN_CROSS, 128, 128, 32, t += 1000,
+                            &got);
+            for (int i = 1; i < sizes[k].w; i++) {
+                rubi_box_update(&b, RUBI_BTN_RIGHT, RUBI_BTN_RIGHT, RUBI_BTN_CIRCLE, RUBI_BTN_CROSS, 128, 128, 32,
+                                t += 1000, &got);
+                rubi_box_update(&b, 0, 0, RUBI_BTN_CIRCLE, RUBI_BTN_CROSS, 128, 128, 32, t += 1000, &got);
+            }
+            for (int i = 1; i < sizes[k].h; i++) {
+                rubi_box_update(&b, RUBI_BTN_DOWN, RUBI_BTN_DOWN, RUBI_BTN_CIRCLE, RUBI_BTN_CROSS, 128, 128, 32,
+                                t += 1000, &got);
+                rubi_box_update(&b, 0, 0, RUBI_BTN_CIRCLE, RUBI_BTN_CROSS, 128, 128, 32, t += 1000, &got);
+            }
+            CHECK(rubi_box_update(&b, RUBI_BTN_CIRCLE, RUBI_BTN_CIRCLE, RUBI_BTN_CIRCLE, RUBI_BTN_CROSS, 128, 128, 32,
+                                  t += 1000, &got) == (sizes[k].ok ? RUBI_BOX_DONE : RUBI_BOX_SMALL));
+            CHECK(!sizes[k].ok || (got.w == sizes[k].w && got.h == sizes[k].h && got.x == 240 && got.y == 136));
+            CHECK(sizes[k].ok || rubi_box_refused(&b));
+        }
+    }
     /* Cancel takes the corner back; again, leaves */
     tap(RUBI_BTN_CROSS);
-    CHECK(nav.boxing && !nav.box.anchored);
+    CHECK(nav.boxing && !nav.box.corner);
     CHECK(tap(RUBI_BTN_CROSS) & RUBI_ACT_BOX_LEAVE);
     CHECK(!nav.boxing);
     /* crossing the screen with a held d-pad takes about 2 s (design §7's target) */

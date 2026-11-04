@@ -137,7 +137,7 @@ int main(int argc, char **argv)
         memcpy(shown + y * 512, frame + y * 480, 480 * 4);
 
     rubi_screen_init(&scr, &ja, &latin, 16);
-    rubi_screen_footer(&scr, 1, 1, 1);
+    rubi_screen_footer(&scr, 1, 1, 1, "L+R");
     rubi_screen_status(&scr, RUBI_STATUS_QUEUE, "Anki queue: 3 \xC2\xB7 export on a PC or a Vita", 0);
     rubi_screen_text(&scr, text, strlen(text), NULL, NULL);
     rubies[n++] = ruby(text, "今日", 0, "きょう");

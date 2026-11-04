@@ -178,14 +178,15 @@ int rubi_band_show(const RubiFb *fb, void *buf, size_t cap, const char *text)
     return 0;
 }
 
-void rubi_band_restore(const RubiFb *fb, const void *buf)
+int rubi_band_restore(const RubiFb *fb, const void *buf, size_t cap)
 {
     size_t need = rubi_band_bytes(fb), row;
-    if (!need || !buf)
-        return;
+    if (!need || !buf || cap < need)
+        return -1;
     row = need / RUBI_BAND_ROWS;
     for (int y = 0; y < RUBI_BAND_ROWS; y++)
         memcpy(row_ptr(fb, RUBI_BAND_Y + y), (const uint8_t *)buf + (size_t)y * row, row);
+    return 0;
 }
 
 /* ---- the screen's state */
@@ -364,9 +365,10 @@ static int status_shown(const RubiScreen *s)
     return best;
 }
 
-void rubi_screen_footer(RubiScreen *s, int enter_circle, int highlight_word, int mining)
+void rubi_screen_footer(RubiScreen *s, int enter_circle, int highlight_word, int mining, const char *close_name)
 {
     char line[RUBI_LINE_MAX];
+    copy_line(s->close_name, sizeof(s->close_name), close_name && *close_name ? close_name : "L+R");
     const char *enter = enter_circle ? "\xE2\x97\x8B" : "\xC3\x97", *cancel = enter_circle ? "\xC3\x97" : "\xE2\x97\x8B";
     char card[24] = "";
     s->enter_circle = enter_circle != 0;
@@ -374,8 +376,8 @@ void rubi_screen_footer(RubiScreen *s, int enter_circle, int highlight_word, int
         rubi_fmt(card, sizeof(card), " %s card", enter);
     /* design §6.4: ←→ word ↑↓ row ○ card × box □ region △ source  L+R close */
     rubi_fmt(line, sizeof(line), "\xE2\x86\x90\xE2\x86\x92 %s \xE2\x86\x91\xE2\x86\x93 row%s %s box "
-                                 "\xE2\x96\xA1 region \xE2\x96\xB3 source  L+R close",
-             highlight_word ? "word" : "char", card, cancel);
+                                 "\xE2\x96\xA1 region \xE2\x96\xB3 source  %s close",
+             highlight_word ? "word" : "char", card, cancel, s->close_name);
     if (strcmp(line, s->footer) != 0) {
         copy_line(s->footer, sizeof(s->footer), line);
         s->dirty |= D_FOOTER;
@@ -462,10 +464,16 @@ static void draw_reading(RubiScreen *s, const RubiCanvas *c, const RubiFb *backu
     int st = status_shown(s);
     background(s, c, backup, r, RUBI_DIM_PANEL);
     rubi_fill(c, rect(0, BAND_TOP, RUBI_LAYOUT_W, RUBI_LAYOUT_H - BAND_TOP), RUBI_RGB_BAND);
-    if (st >= 0)
-        rubi_run_draw(c, &s->fonts, RUBI_LAYOUT_MARGIN, baseline_at(s, RUBI_LAYOUT_STATUS_Y), s->status[st],
-                      strlen(s->status[st]), en_px(s), s->status_error[st] ? VJO_RGB_ERROR : VJO_RGB_DIM,
-                      RUBI_LAYOUT_W - 2 * RUBI_LAYOUT_MARGIN);
+    if (st >= 0) {
+        /* on the English line's baseline, lowered for a taller character (a status's Japanese takes the Japanese
+         * size) so that all of it stays inside the band, above the footer */
+        int ascent, base = baseline_at(s, RUBI_LAYOUT_STATUS_Y);
+        rubi_run_measure(&s->fonts, s->status[st], strlen(s->status[st]), en_px(s), &ascent, NULL);
+        if (base - ascent < BAND_TOP)
+            base = BAND_TOP + ascent;
+        rubi_run_draw(c, &s->fonts, RUBI_LAYOUT_MARGIN, base, s->status[st], strlen(s->status[st]), en_px(s),
+                      s->status_error[st] ? VJO_RGB_ERROR : VJO_RGB_DIM, RUBI_LAYOUT_W - 2 * RUBI_LAYOUT_MARGIN);
+    }
     rubi_run_draw(c, &s->fonts, RUBI_LAYOUT_MARGIN, baseline_at(s, RUBI_LAYOUT_FOOTER_Y), s->footer, strlen(s->footer),
                   en_px(s), VJO_RGB_RANK, RUBI_LAYOUT_W - 2 * RUBI_LAYOUT_MARGIN);
     rubi_fill(c, rect(RUBI_LAYOUT_MARGIN, g.separator_y, RUBI_LAYOUT_W - 2 * RUBI_LAYOUT_MARGIN, 1),
@@ -529,9 +537,12 @@ static void draw_message(RubiScreen *s, const RubiCanvas *c, const RubiFb *backu
         }
         i = end + 1;
     }
-    if (s->message_close_hint)
-        rubi_run_draw(c, &s->fonts, RUBI_LAYOUT_MARGIN, baseline_at(s, RUBI_LAYOUT_FOOTER_Y), "L+R close", 9, px,
+    if (s->message_close_hint) {
+        char hint[32];
+        int n = rubi_fmt(hint, sizeof(hint), "%s close", s->close_name[0] ? s->close_name : "L+R");
+        rubi_run_draw(c, &s->fonts, RUBI_LAYOUT_MARGIN, baseline_at(s, RUBI_LAYOUT_FOOTER_Y), hint, (size_t)n, px,
                       VJO_RGB_RANK, max_w);
+    }
 }
 
 /* The box drawer's hint line and its colours: the question in Rubi's highlight, a refused size in red. */
@@ -642,12 +653,13 @@ int rubi_screen_draw(RubiScreen *s, const RubiFb *fb, const RubiFb *backup)
                 rubi_damage_add(d, s->drawn_cursor);
                 rubi_damage_add(d, cur);
             }
-            if (strcmp(hint, s->drawn_hint) != 0)
+            if (strcmp(hint, s->drawn_hint) != 0 || rgb != s->drawn_hint_rgb) /* a refusal changes only the colour */
                 rubi_damage_add(d, rect(0, 0, RUBI_LAYOUT_W, HINT_H));
         }
         s->drawn_box = box;
         s->drawn_cursor = cur;
         copy_line(s->drawn_hint, sizeof(s->drawn_hint), hint);
+        s->drawn_hint_rgb = rgb;
     }
     if (s->dirty & D_ALL || s->state == RUBI_SCREEN_MESSAGE) {
         if (s->dirty)
@@ -661,8 +673,8 @@ int rubi_screen_draw(RubiScreen *s, const RubiFb *fb, const RubiFb *backup)
             rubi_damage_add(d, rect(0, g.text_bottom, RUBI_LAYOUT_W, g.panel_top - g.text_bottom));
         if (s->dirty & D_BODY)
             rubi_damage_add(d, rubi_body_rect(&s->body));
-        if (s->dirty & D_STATUS)
-            rubi_damage_add(d, rect(0, RUBI_LAYOUT_STATUS_Y, RUBI_LAYOUT_W, RUBI_LAYOUT_FOOTER_Y - RUBI_LAYOUT_STATUS_Y));
+        if (s->dirty & D_STATUS) /* the band's rows above the footer: a status's tallest character stays in them */
+            rubi_damage_add(d, rect(0, BAND_TOP, RUBI_LAYOUT_W, RUBI_LAYOUT_FOOTER_Y - BAND_TOP));
         if (s->dirty & D_FOOTER)
             rubi_damage_add(d, rect(0, RUBI_LAYOUT_FOOTER_Y, RUBI_LAYOUT_W, RUBI_LAYOUT_H - RUBI_LAYOUT_FOOTER_Y));
     }

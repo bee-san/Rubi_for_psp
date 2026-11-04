@@ -135,6 +135,20 @@ static void readings_fit_overhang_or_space_out(void)
     r[0] = fx_ruby(s, "今", 0, "きょう"); /* 24 over 16: 4 px onto の, 4 onto が */
     rubi_text_layout(&L, &fonts, s, strlen(s), r, 1, NULL, NULL);
     CHECK(L.ruby[0].mode == RUBI_RUBY_OVERHANG && L.ruby[0].x == 16 - 4 && L.x[2] == 32);
+    /* a base holding a space, and a base wider than a row: left out */
+    {
+        static char wide_base[40 * 3 + 1];
+        s = "東 京";
+        r[0].start = 0, r[0].end = strlen(s), r[0].reading = "とう", r[0].reading_len = strlen("とう");
+        rubi_text_layout(&L, &fonts, s, strlen(s), r, 1, NULL, NULL);
+        CHECK(L.n_rubies == 0 && L.dropped_rubies == 1);
+        wide_base[0] = 0;
+        for (int i = 0; i < 30; i++) /* 30 kanji: 480 px, wider than the 464 px row */
+            strcat(wide_base, "東");
+        r[0].start = 0, r[0].end = strlen(wide_base), r[0].reading = "とう", r[0].reading_len = strlen("とう");
+        rubi_text_layout(&L, &fonts, wide_base, strlen(wide_base), r, 1, NULL, NULL);
+        CHECK(L.n_rubies == 0 && L.dropped_rubies == 1 && L.n_rows == 2);
+    }
     /* a reading too wide to space its base to (31 kana over one kanji: 248 px, a cell of 248 still fits 8 bits; 32
      * would need 256) or wider than a row: left out and counted, never drawn over the neighbours */
     {
@@ -193,6 +207,25 @@ static uint32_t rnd(void)
     return rng;
 }
 
+/* At 12 px (font_px_ja = 12) a kana is 12 px wide, half of it 6: two readings onto one kana from both sides still
+ * never meet. */
+static void readings_at_12_px(void)
+{
+    RubiFonts f12;
+    VjoRuby r[2];
+    const char *s = "東京と東京";
+    rubi_fonts_init(&f12, &fx_ja12, &fx_latin, 12);
+    r[0] = fx_ruby(s, "東京", 0, "とうけい"); /* 32 px over 24: 8 px over */
+    r[1] = fx_ruby(s, "東京", 1, "とうけい");
+    rubi_text_layout(&L, &f12, s, strlen(s), r, 2, NULL, NULL);
+    CHECK(L.n_rubies == 2 && L.w[0] == 12 && L.row_h == 8 + 12 + 2);
+    CHECK(!overlapping_readings());
+    CHECK(L.ruby[0].mode == RUBI_RUBY_OVERHANG && L.ruby[1].mode == RUBI_RUBY_OVERHANG);
+    CHECK(L.ruby[0].x + L.ruby[0].w <= L.ruby[1].x);
+    CHECK(L.ruby[0].x == -4 && L.ruby[0].x + L.ruby[0].w == 24 + 4); /* 4 onto the margin, 4 (of と's 6) onto と */
+}
+
+static RubiFonts *random_fonts;
 static void readings_never_overlap_random(void)
 {
     static const char *const kanji[] = {"学", "校", "東", "京", "食", "今", "日", "行", "本", "図", "書", "館", "会",
@@ -225,7 +258,7 @@ static void readings_never_overlap_random(void)
                 strcat(s, other[rnd() % 8]);
             }
         }
-        rubi_text_layout(&L, &fonts, s, strlen(s), r, nr, NULL, NULL);
+        rubi_text_layout(&L, random_fonts, s, strlen(s), r, nr, NULL, NULL);
         CHECK(!overlapping_readings());
         for (int a = 0; a < L.n_rubies; a++) {
             const RubiRubyBox *b = &L.ruby[a];
@@ -233,6 +266,7 @@ static void readings_never_overlap_random(void)
             /* on the screen, within one reading character of its base each side */
             CHECK(b->x >= -RUBI_LAYOUT_MARGIN && b->x + b->w <= 464 + RUBI_LAYOUT_MARGIN);
             CHECK(b->x >= base_x - 8 && b->x + b->w <= base_end + 8);
+            CHECK(b->x >= -RUBI_LAYOUT_MARGIN && b->x + b->w <= RUBI_LAYOUT_W - RUBI_LAYOUT_MARGIN);
             /* a base never splits across rows */
             CHECK(L.row[b->first] == L.row[b->first + b->count - 1]);
             n++;
@@ -448,6 +482,29 @@ static void single_lines_and_boxes(void)
     CHECK(!cell.box && cell.px == 16 && cell.advance == 16);
     rubi_cell(&fonts, 'A', 12, &cell);
     CHECK(!cell.box && cell.px == 12 && cell.advance == 6);
+    /* a character only the 12 px set has (♥): at the Japanese size its 12 px glyph, not a box */
+    fonts.n_missing = 0;
+    rubi_cell(&fonts, 0x2665, 16, &cell);
+    CHECK(!cell.box && cell.px == 12 && cell.advance == 6 && fonts.n_missing == 0);
+    /* at font_px_ja = 12, a 12 px span's ASCII comes from the English set, its kanji from the Japanese file */
+    {
+        RubiFonts f12;
+        rubi_fonts_init(&f12, &fx_ja12, &fx_latin, 12);
+        rubi_cell(&f12, 'A', 12, &cell);
+        CHECK(cell.g.bits >= fx_latin_data && cell.g.bits < fx_latin_data + fx_latin_len);
+        rubi_cell(&f12, 0x25B2, 12, &cell); /* ▲: the English set's, 6 wide, in the margin */
+        CHECK(cell.advance == 6 && cell.g.bits >= fx_latin_data && cell.g.bits < fx_latin_data + fx_latin_len);
+        rubi_cell(&f12, 0x7070, 12, &cell);
+        CHECK(!cell.box && cell.advance == 12 && !(cell.g.bits >= fx_latin_data && cell.g.bits < fx_latin_data + fx_latin_len));
+    }
+    /* one font file without the other: the built-in font for everything */
+    {
+        RubiFonts one;
+        rubi_fonts_init(&one, &fx_ja, NULL, 16);
+        CHECK(rubi_fonts_builtin_only(&one));
+        rubi_fonts_init(&one, NULL, &fx_latin, 16);
+        CHECK(rubi_fonts_builtin_only(&one));
+    }
     /* zero-width characters take no room and draw nothing */
     rubi_cell(&fonts, 0x200B, 16, &cell);
     CHECK(cell.advance == 0 && !cell.box);
@@ -501,7 +558,18 @@ int main(void)
     rows_break_between_phrases();
     mixed_scripts();
     readings_fit_overhang_or_space_out();
+    readings_at_12_px();
+    random_fonts = &fonts;
     readings_never_overlap_random();
+    {
+        static RubiFonts f12, f14;
+        rubi_fonts_init(&f12, &fx_ja12, &fx_latin, 12);
+        rubi_fonts_init(&f14, &fx_ja, &fx_latin, 14); /* no 14 px test file: boxes at 14 px, the same rule */
+        random_fonts = &f12;
+        readings_never_overlap_random();
+        random_fonts = &f14;
+        readings_never_overlap_random();
+    }
     more_than_four_rows_scrolls_with_marks();
     earlier_line_neighbours();
     vndb_entry_takes_the_japanese_size();

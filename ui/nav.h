@@ -17,12 +17,8 @@
  * a card with mining on; Cancel opens the box drawer to read a box once. Buttons held when the overlay opens do
  * nothing until they are let go.
  *
- * The box drawer (Rubi for Vita's region selector, docs/guide.md "Drawing the region", without touch): a cursor in the
- * screen's middle; the d-pad moves it a pixel a press and, held, after 0.3 s at 30 px/s for 0.5 s, then 400 px/s (so
- * that crossing the 480 px screen takes about 2 s [target, design §7]); the nub moves it faster (beyond its dead zone,
- * 15 px/s growing with the square of the push to 300 px/s, doubling over 0.6 s held); Enter sets the first corner, then
- * the box; a box under RUBI_BOX_MIN either way is refused (its size shown in red) and the drawer stays; Cancel takes
- * the corner back, or with none leaves; holding □ for 1 s makes the region the full screen. */
+ * The box drawer is ui/boxdraw.h's, written for the PSP from design §7; nav opens it (□ released, Cancel), feeds it
+ * the frames while it is open, and closes it (a box drawn, Cancel with no corner, □ held, the toggle). */
 #ifndef RUBI_NAV_H
 #define RUBI_NAV_H
 #include <stddef.h>
@@ -30,6 +26,7 @@
 #include "../include/rubi_fb.h"
 #include "text_rows.h"    /* Rubi for Vita core/text_rows.h */
 #include "stick_cursor.h" /* Rubi for Vita core/stick_cursor.h */
+#include "boxdraw.h"
 
 /* The PSP's buttons (pspctrl.h PSP_CTRL_*). */
 #define RUBI_BTN_SELECT 0x0001u
@@ -52,9 +49,6 @@
 #define RUBI_NAV_CHORD_US 300000u        /* L + R within this of each other closes (Rubi's COMBO_DELAY_US) */
 #define RUBI_NAV_HOLD_US 1000000u        /* △ and □ held this long act as a hold (Rubi's CLEAR_HOLD_US) */
 
-#define RUBI_BOX_W 480
-#define RUBI_BOX_H 272
-#define RUBI_BOX_MIN 16 /* Rubi's 32 x 32 of 960 x 544 */
 
 /* The frame's input. */
 typedef struct {
@@ -100,27 +94,6 @@ typedef struct {
     int scroll;    /* lines, with RUBI_ACT_SCROLL (negative: up) */
     RubiRect box;  /* with RUBI_ACT_BOX_SAVE / RUBI_ACT_BOX_READ: screen pixels, both corners inside */
 } RubiNavResult;
-
-/* The box drawer. */
-enum { RUBI_BOX_NONE, RUBI_BOX_CORNER, RUBI_BOX_BACK, RUBI_BOX_SMALL, RUBI_BOX_DONE, RUBI_BOX_LEAVE };
-typedef struct {
-    int once;                 /* Cancel's box (read once), else □'s region */
-    int32_t x, y;             /* the cursor, 1/256 px */
-    int ax, ay, anchored;     /* the first corner */
-    int refused_w, refused_h; /* the size Enter last refused (red until the box changes); 0: none */
-    uint64_t last_us;
-    uint32_t stick_us, pad_on, pad_us[4], pad_steps[4];
-} RubiBoxDraw;
-
-void rubi_box_begin(RubiBoxDraw *b, int once, uint64_t now_us);
-/* One frame: the d-pad and the nub, then Cancel, then Enter. Returns RUBI_BOX_*; *box for DONE. */
-int rubi_box_update(RubiBoxDraw *b, uint32_t held, uint32_t pressed, uint32_t enter, uint32_t cancel, uint8_t lx,
-                    uint8_t ly, int dead_zone, uint64_t now_us, RubiRect *box);
-void rubi_box_cursor(const RubiBoxDraw *b, int *x, int *y);
-/* The box from the corner to the cursor, both inside it; 0 without a corner. */
-int rubi_box_rect(const RubiBoxDraw *b, RubiRect *r);
-/* Whether the shown size is the one Enter refused (drawn in red). */
-int rubi_box_refused(const RubiBoxDraw *b);
 
 typedef struct {
     RubiNavConfig cfg;

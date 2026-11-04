@@ -99,7 +99,7 @@ static void state_base(RubiScreen *s)
 {
     fx_fonts();
     rubi_screen_init(s, &fx_ja, &fx_latin, 16);
-    rubi_screen_footer(s, 1, 1, 1);
+    rubi_screen_footer(s, 1, 1, 1, NULL);
     rubi_screen_status(s, RUBI_STATUS_QUEUE, "Anki queue: 3 \xC2\xB7 export on a PC or a Vita", 0);
 }
 
@@ -191,7 +191,7 @@ static void incremental_equals_full(void)
     rubi_screen_draw(&s, &fb, &backup);
     /* the status: its line only, the newest slot shown */
     rubi_screen_status(&s, RUBI_STATUS_CARD, "Saved for Anki", 0);
-    CHECK(rubi_screen_draw(&s, &fb, &backup) == 1 && s.damage.r[0].y == RUBI_LAYOUT_STATUS_Y);
+    CHECK(rubi_screen_draw(&s, &fb, &backup) == 1 && s.damage.r[0].y == RUBI_LAYOUT_STATUS_Y - 2); /* the band's top */
     rubi_screen_scroll(&s, 1);
     rubi_screen_draw(&s, &fb, &backup);
     /* incremental == full */
@@ -229,15 +229,17 @@ static void footer_by_buttons(void)
     static RubiScreen s;
     fx_fonts();
     rubi_screen_init(&s, &fx_ja, &fx_latin, 16);
-    rubi_screen_footer(&s, 1, 1, 1);
+    rubi_screen_footer(&s, 1, 1, 1, NULL);
     CHECK(!strcmp(s.footer, "\xE2\x86\x90\xE2\x86\x92 word \xE2\x86\x91\xE2\x86\x93 row \xE2\x97\x8B card \xC3\x97 box "
                             "\xE2\x96\xA1 region \xE2\x96\xB3 source  L+R close"));
-    rubi_screen_footer(&s, 0, 0, 1); /* × confirms: × card, ○ box; Character mode */
+    rubi_screen_footer(&s, 0, 0, 1, "L+R"); /* × confirms: × card, ○ box; Character mode */
     CHECK(!strcmp(s.footer, "\xE2\x86\x90\xE2\x86\x92 char \xE2\x86\x91\xE2\x86\x93 row \xC3\x97 card \xE2\x97\x8B box "
                             "\xE2\x96\xA1 region \xE2\x96\xB3 source  L+R close"));
-    rubi_screen_footer(&s, 1, 1, 0); /* mining off: no card */
+    rubi_screen_footer(&s, 1, 1, 0, NULL); /* mining off: no card */
     CHECK(!strcmp(s.footer, "\xE2\x86\x90\xE2\x86\x92 word \xE2\x86\x91\xE2\x86\x93 row \xC3\x97 box "
                             "\xE2\x96\xA1 region \xE2\x96\xB3 source  L+R close"));
+    rubi_screen_footer(&s, 1, 1, 0, "SELECT"); /* toggle_button = select */
+    CHECK(strstr(s.footer, "source  SELECT close") != NULL && strstr(s.footer, "L+R") == NULL);
     s.fonts.n_missing = 0;
     CHECK(rubi_run_measure(&s.fonts, s.footer, strlen(s.footer), 12, NULL, NULL) <= 464 && s.fonts.n_missing == 0);
 }
@@ -348,7 +350,8 @@ static void band(void)
     CHECK(fx_count(&fb, fx_rect(0, 0, 480, 16), RUBI_RGB_BAND) > 400 * 10);       /* opaque */
     CHECK(fx_count(&fb, fx_rect(0, 0, 480, 16), VJO_RGB_ERROR) > 100);            /* the message */
     CHECK(fx_hash(&fb, fx_rect(0, 16, 480, 256)) != 0);
-    rubi_band_restore(&fb, buf);
+    CHECK(rubi_band_restore(&fb, buf, 30719) == -1); /* a buffer too small: nothing restored */
+    CHECK(rubi_band_restore(&fb, buf, sizeof(buf)) == 0);
     CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 272)) == before); /* exactly the frame again */
     /* the stride's padding is never touched: a 480-wide band at stride 512 */
     CHECK(fx_shown[480] == (0xFF000000u | 480u * 2654435761u));
@@ -359,9 +362,172 @@ static void band(void)
     }
 }
 
+/* The status line shows the newest slot set (design §6.4, Rubi's body order), and a status with Japanese (drawn at the
+ * Japanese size) stays inside its band: a status-only redraw equals a full one. */
+static void status_line(void)
+{
+    static RubiScreen s, t;
+    RubiFb fb = fx_fb(), full = other_fb(), backup = fx_backup();
+    RubiRect band = fx_rect(0, 236, 480, 22);
+    state_base(&s);
+    rubi_screen_draw(&s, &fb, &backup);
+    rubi_screen_status(&s, RUBI_STATUS_LOOKUP, RUBI_TEXT_LOOKING_UP, 0);
+    rubi_screen_status(&s, RUBI_STATUS_TEXT, "Hook: \xE7\x81\xB0\xE6\xB2\xA2 (signature matched)", 0); /* 灰沢 */
+    rubi_screen_draw(&s, &fb, &backup);
+    /* the newest: the source line; the same as a screen with that slot alone */
+    state_base(&t);
+    rubi_screen_status(&t, RUBI_STATUS_TEXT, "Hook: \xE7\x81\xB0\xE6\xB2\xA2 (signature matched)", 0);
+    memset(full.pixels, 0x5A, sizeof(full_px));
+    rubi_screen_draw(&t, &full, &backup);
+    CHECK(fx_hash(&fb, band) == fx_hash(&full, band));
+    CHECK(fx_count(&fb, fx_rect(0, 0, 480, 241), VJO_RGB_DIM) == fx_count(&full, fx_rect(0, 0, 480, 241), VJO_RGB_DIM));
+    /* setting an older slot again makes it the newest */
+    rubi_screen_status(&s, RUBI_STATUS_LOOKUP, RUBI_TEXT_LOOKING_UP, 0);
+    rubi_screen_draw(&s, &fb, &backup);
+    state_base(&t);
+    rubi_screen_status(&t, RUBI_STATUS_LOOKUP, RUBI_TEXT_LOOKING_UP, 0);
+    memset(full.pixels, 0x5A, sizeof(full_px));
+    rubi_screen_draw(&t, &full, &backup);
+    CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 272)) == fx_hash(&full, fx_rect(0, 0, 480, 272)));
+    /* the Japanese source line, then an English one: nothing of the first is left above the band */
+    rubi_screen_status(&s, RUBI_STATUS_LOOKUP, NULL, 0);
+    rubi_screen_status(&s, RUBI_STATUS_TEXT, "Hook: \xE7\x81\xB0\xE6\xB2\xA2 (signature matched)", 0);
+    rubi_screen_draw(&s, &fb, &backup);
+    rubi_screen_status(&s, RUBI_STATUS_TEXT, "OCR: VOCR6.2 Small, 3 lines", 0);
+    rubi_screen_draw(&s, &fb, &backup);
+    state_base(&t);
+    rubi_screen_status(&t, RUBI_STATUS_TEXT, "OCR: VOCR6.2 Small, 3 lines", 0);
+    memset(full.pixels, 0x5A, sizeof(full_px));
+    rubi_screen_draw(&t, &full, &backup);
+    CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 272)) == fx_hash(&full, fx_rect(0, 0, 480, 272)));
+}
+
+/* The box drawer's hint: Cancel's box asks to read it, □'s to use it; a refused size is red after an incremental draw
+ * as after a full one; moving the box's top and left edges redraws them exactly. */
+static RubiNav hint_nav;
+static void state_hint(RubiScreen *s)
+{
+    state_base(s);
+    rubi_screen_text(s, page, strlen(page), NULL, NULL);
+    rubi_screen_box(s, &hint_nav.box);
+}
+
+static unsigned nav_step(RubiNav *n, uint32_t buttons, uint64_t *now)
+{
+    RubiInput in;
+    RubiNavResult r;
+    *now += 20000;
+    in.buttons = buttons, in.lx = 128, in.ly = 128, in.now_us = *now;
+    rubi_nav_frame(n, &in, page, strlen(page), NULL, 0, &r);
+    return r.actions;
+}
+
+static void box_hint_and_edges(void)
+{
+    static RubiScreen s;
+    RubiFb fb = fx_fb(), full = other_fb(), backup = fx_backup();
+    RubiNavConfig cfg = {1, 1, 1, 1, 200, 32, 0};
+    RubiRect hint = fx_rect(0, 0, 480, 16);
+    uint64_t now = 0;
+    /* Cancel's box (○ confirms): "Read this box?" once drawn big enough */
+    rubi_nav_begin(&hint_nav, &cfg, 0, 0);
+    nav_step(&hint_nav, RUBI_BTN_CROSS, &now), nav_step(&hint_nav, 0, &now);
+    state_base(&s);
+    rubi_screen_text(&s, page, strlen(page), NULL, NULL);
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    nav_step(&hint_nav, RUBI_BTN_CIRCLE, &now), nav_step(&hint_nav, 0, &now); /* the corner */
+    for (int i = 0; i < 3; i++)
+        nav_step(&hint_nav, RUBI_BTN_RIGHT, &now), nav_step(&hint_nav, 0, &now);
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    CHECK(strstr(s.drawn_hint, "Box 4 x 1") != NULL && fx_count(&fb, hint, VJO_RGB_ERROR) == 0);
+    /* Enter on 4 x 1: refused, the size in red, the text unchanged */
+    CHECK(!(nav_step(&hint_nav, RUBI_BTN_CIRCLE, &now) & RUBI_ACT_BOX_READ));
+    nav_step(&hint_nav, 0, &now);
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    CHECK(fx_count(&fb, hint, VJO_RGB_ERROR) > 0);
+    full_draw(state_hint, &full, &backup);
+    CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 272)) == fx_hash(&full, fx_rect(0, 0, 480, 272)));
+    /* grown past 16 x 16: the question, in Rubi's highlight */
+    for (int i = 0; i < 20; i++)
+        nav_step(&hint_nav, RUBI_BTN_RIGHT, &now), nav_step(&hint_nav, RUBI_BTN_DOWN, &now), nav_step(&hint_nav, 0, &now);
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    CHECK(strstr(s.drawn_hint, "Read this box? 24 x 21") != NULL && fx_count(&fb, hint, VJO_RGB_ERROR) == 0);
+    CHECK(fx_count(&fb, hint, VJO_RGB_HIGHLIGHT) > 0);
+    /* the cursor up and left of the corner: the box's top and left edges move; incremental == full */
+    for (int i = 0; i < 60; i++) {
+        nav_step(&hint_nav, RUBI_BTN_LEFT, &now), nav_step(&hint_nav, RUBI_BTN_UP, &now), nav_step(&hint_nav, 0, &now);
+        if (i % 7 == 0) {
+            rubi_screen_box(&s, &hint_nav.box);
+            rubi_screen_draw(&s, &fb, &backup);
+        }
+    }
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    full_draw(state_hint, &full, &backup);
+    CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 272)) == fx_hash(&full, fx_rect(0, 0, 480, 272)));
+    /* straight moves of a wide and tall box (its edge strips then too long to merge with the cursor's rectangle):
+     * the top edge up 5 rows at a time, then the left edge left 5 columns at a time; the old edges, now inside the
+     * box, are redrawn */
+    for (int i = 0; i < 150; i++)
+        nav_step(&hint_nav, RUBI_BTN_LEFT, &now), nav_step(&hint_nav, 0, &now);
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    for (int i = 0; i < 40; i++) {
+        nav_step(&hint_nav, RUBI_BTN_UP, &now), nav_step(&hint_nav, 0, &now);
+        if (i % 5 == 4) {
+            rubi_screen_box(&s, &hint_nav.box);
+            rubi_screen_draw(&s, &fb, &backup);
+        }
+    }
+    for (int i = 0; i < 40; i++) {
+        nav_step(&hint_nav, RUBI_BTN_LEFT, &now), nav_step(&hint_nav, 0, &now);
+        if (i % 5 == 4) {
+            rubi_screen_box(&s, &hint_nav.box);
+            rubi_screen_draw(&s, &fb, &backup);
+        }
+    }
+    full_draw(state_hint, &full, &backup);
+    CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 272)) == fx_hash(&full, fx_rect(0, 0, 480, 272)));
+    /* □'s region asks to use the box */
+    rubi_nav_begin(&hint_nav, &cfg, 0, now);
+    nav_step(&hint_nav, RUBI_BTN_SQUARE, &now), nav_step(&hint_nav, 0, &now);
+    nav_step(&hint_nav, RUBI_BTN_CIRCLE, &now), nav_step(&hint_nav, 0, &now);
+    for (int i = 0; i < 20; i++)
+        nav_step(&hint_nav, RUBI_BTN_RIGHT, &now), nav_step(&hint_nav, RUBI_BTN_DOWN, &now), nav_step(&hint_nav, 0, &now);
+    rubi_screen_box(&s, &hint_nav.box);
+    rubi_screen_draw(&s, &fb, &backup);
+    CHECK(strstr(s.drawn_hint, "Use this box? 21 x 21") != NULL);
+}
+
+static void close_names(void)
+{
+    static RubiScreen s;
+    RubiFb fb = fx_fb(), full = other_fb(), backup = fx_backup();
+    static RubiScreen t;
+    /* the message screen's close hint names the footer's toggle */
+    state_base(&s);
+    rubi_screen_footer(&s, 1, 1, 1, "SELECT");
+    rubi_screen_message(&s, "Memory Stick removed: the overlay was closed", 1, 1);
+    rubi_screen_draw(&s, &fb, &backup);
+    state_base(&t);
+    rubi_screen_footer(&t, 1, 1, 1, "L+R");
+    rubi_screen_message(&t, "Memory Stick removed: the overlay was closed", 1, 1);
+    memset(full.pixels, 0x5A, sizeof(full_px));
+    rubi_screen_draw(&t, &full, &backup);
+    CHECK(fx_hash(&fb, fx_rect(0, 258, 480, 14)) != fx_hash(&full, fx_rect(0, 258, 480, 14)));
+    CHECK(fx_hash(&fb, fx_rect(0, 0, 480, 250)) == fx_hash(&full, fx_rect(0, 0, 480, 250)));
+}
+
 int main(void)
 {
     messages();
+    status_line();
+    box_hint_and_edges();
+    close_names();
     incremental_equals_full();
     footer_by_buttons();
     box_state();

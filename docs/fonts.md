@@ -26,16 +26,20 @@ moves with `RUBI_FONT_CACHE` (or `RUBI_TOOLS`). A source whose SHA-256 differs f
 | messages without the font files | 6 × 8 | misc-fixed 5x8, in `ui/font_builtin.c` | 760 B of glyphs [computed: 95 × 8]; always present (ADR-0012) |
 
 A definition's character that the 12 px set lacks (the Japanese of a monolingual definition, a VNDB name's kanji) is
-drawn at the Japanese size and its line takes that height, as the kanji lines mix 16 px kanji with 12 px English.
-A character no font has is drawn as a box and recorded once for the log (`RubiFonts.missing`).
+drawn at the Japanese size and its line takes that height, as the kanji lines mix 16 px kanji with 12 px English. The
+other way round, a character at the Japanese size that only the 12 px set has (♥, ★: the build leaves them to it) is
+drawn with its 12 px glyph on the same baseline. A 12 px span is looked up in the English set first, so at
+`font_px_ja = 12` English text keeps misc-fixed's glyphs. A character no font has is drawn as a box and recorded once
+for the log (`RubiFonts.missing`). With only one of the two files loaded the overlay uses the built-in font, as with
+none (the caller shows the font message then).
 
 ## The files
 
 | File | Strikes | Glyphs | Bytes |
 |---|---|---:|---:|
 | `rubi_ja16.rfnt` | 16 × 16 (kanji, kana, symbols), 8 × 16 (ASCII, half-width katakana, Latin-1) | 8,228 + 391 | 304,124 |
-| `rubi_ja14.rfnt` | 14 × 14, 7 × 14 | 8,677 + 429 | 285,482 |
-| `rubi_ja12.rfnt` | 12 × 12, 6 × 12 | 8,678 + 428 | 249,928 |
+| `rubi_ja14.rfnt` | 14 × 14, 7 × 14 | 8,678 + 429 | 285,514 |
+| `rubi_ja12.rfnt` | 12 × 12, 6 × 12 | 8,679 + 428 | 249,956 |
 | `rubi_latin.rfnt` | 12 × 12 symbols, 6 × 12 English, 8 × 8 and 4 × 8 readings | 9 + 1,207 + 192 + 95 | 23,168 |
 
 [measured: `make_font.py build`, 2026-11-04.] The overlay reads one Japanese file and `rubi_latin.rfnt`:
@@ -47,19 +51,22 @@ Each Japanese file holds, in this order:
 1. every code point Rubi for Vita's CP932 decoder can produce: its 7,724 double-byte cells (7,326 distinct code points;
    NEC row 13 and the IBM extensions included), ASCII and half-width katakana, 7,484 code points in all [measured:
    `make_font.py`, the mapping checked against `core/hook_cp932.inc`'s SHA-256]. CP932 decodes 0x8160 as U+FF5E, so
-   ～ is under U+FF5E; for the six cells where JIS X 0208 itself maps elsewhere (～ 〜, ∥ ‖, － −, ￠ ¢, ￡ £, ￢ ¬)
-   Shinonome's glyph is under both code points, because dictionary text has both;
-2. Latin-1, General Punctuation (U+2000-2064) and the symbols Rubi's strings use (· ▲ ▼ → … √ and ○ × □ △ ← ↑ ↓);
+   ～ is under U+FF5E;
+2. Latin-1, General Punctuation (U+2000-2064), the symbols Rubi's strings use (· ▲ ▼ → … √ and ○ × □ △ ← ↑ ↓), and
+   JIS X 0208's own code points for the six cells CP932 decodes elsewhere (〜 ‖ − ¢ £ ¬ beside ～ ∥ － ￠ ￡ ￢), with
+   Shinonome's glyph of the cell, because dictionary and UTF-8 hook text use them;
 3. as many of [`tools/fonts/extra_ja.txt`](../tools/fonts/extra_ja.txt) as fit: the dictionary bundle's other code
-   points, most frequent first (〘 〙 〜 搔 囊 剝 頰 …), less those the 12 px set draws. 960 of its 1,567 fit at
-   16 px, 1,447 at 14 and 12 px [measured: the same build]. The list is generated from the bundle with
+   points, most frequent first (〘 〙 搔 囊 剝 頰 …), less those the 12 px set draws. 958 of its 1,565 fit at
+   16 px, 1,446 at 14 and 12 px [measured: the same build]. The list is generated from the bundle with
    `make_font.py extra --dict plaintext.vjdict --dict vndb-names.vjdict` (code points and counts only; the
    dictionaries are never committed).
 
 Where two sources have a glyph, the first in this order wins: Shinonome (JIS X 0208, Latin-1, JIS X 0201), then GNU
 Unifont JP at 16 px (NEC row 13, the IBM extensions, the extra kanji; plane-2 kanji from `unifont_all`), or efont
 at 14 and 12 px, then at 14 and 12 px Unifont JP's 16 px glyphs scaled down by area (235 and 226 glyphs: those efont
-lacks). Blank glyphs stand for Unicode's spaces where no source has one. In the 8 px readings, ゔ (not in JIS X 0208)
+lacks). Blank glyphs stand for Unicode's spaces where no source has one. The 16 px file takes 7,127 glyphs from
+Shinonome, 1,483 from Unifont JP and 9 from `unifont_all`; the 14 px file 7,127, 1,745 from efont and 235 scaled; the
+12 px file 7,128, 1,753 and 226 [measured: the same build]. In the 8 px readings, ゔ (not in JIS X 0208)
 is drawn with Misaki's ヴ.
 
 ## Sources and licences
@@ -70,11 +77,14 @@ is drawn with Misaki's ヴ.
 | Misaki 2021-05-05 | [`misaki_bdf_2021-05-05.zip`](https://littlelimit.net/arc/misaki/misaki_bdf_2021-05-05.zip) (`a275f173…e217`) | free: "Unlimited permission is granted to use, copy, and distribute it, with or without modification, either commercially and noncommercially" (`misaki.txt`) | the 8 px readings (Misaki Gothic 2nd) |
 | misc-fixed (X.Org font-misc-misc 1.1.3) | [`font-misc-misc-1.1.3.tar.xz`](https://www.x.org/releases/individual/font/font-misc-misc-1.1.3.tar.xz) (`79abe361…8fed`) | public domain ("Public domain font. Share and enjoy.", `COPYING`) | the 12 px English set (6x12); the built-in font (5x8) |
 | GNU Unifont JP 17.0.05 | [`unifont_jp-17.0.05.bdf.gz`](https://ftp.gnu.org/gnu/unifont/unifont-17.0.05/unifont_jp-17.0.05.bdf.gz) (`d3a4c98e…3976`), [`unifont_all-17.0.05.hex.gz`](https://ftp.gnu.org/gnu/unifont/unifont-17.0.05/unifont_all-17.0.05.hex.gz) (`7b182454…e574`) | SIL OFL 1.1, or GNU GPL 2 or later with the GNU Font Embedding Exception; used under the GPL | 16 px: NEC row 13, the IBM extensions, the bundle's other kanji (1,484 + 9 glyphs); 14, 12 px: the few glyphs efont lacks, scaled |
-| efont Unicode BDF 0.4.2 | [`efont-unicode-bdf-0.4.2.tar.bz2`](http://openlab.ring.gr.jp/efont/dist/unicode-bdf/efont-unicode-bdf-0.4.2.tar.bz2) (`7d3ed2b1…9b73`) | BSD 3-clause (`COPYRIGHT`) | 14 and 12 px: NEC row 13, the IBM extensions, the bundle's other kanji |
+| efont Unicode BDF 0.4.2 | [`efont-unicode-bdf-0.4.2.tar.bz2`](http://openlab.ring.gr.jp/efont/dist/unicode-bdf/efont-unicode-bdf-0.4.2.tar.bz2) (`7d3ed2b1…9b73`) | BSD 3-clause (`COPYRIGHT`); its 12 and 14 px fonts hold glyphs of Baekmuk Gulim and Dotum (© Hwan Design Inc.), redistributable with their notice kept and Hwan Design's trademarks acknowledged (`README.baekmuk`), and of public-domain fonts (`README`'s parts list) | 14 and 12 px: NEC row 13, the IBM extensions, the bundle's other kanji |
 
-The full digests are in `tools/make_font.py` (`SOURCES`). `make_font.py build` writes `FONTS-LICENCES.txt` beside the
-files with every source's pin and its licence in its own words; the release ships it with the fonts, among the
-attributions ADR-0010 lists. Under GPL-3.0-only, the release's licence, the Unifont glyphs are used under the GPL
+The full digests are in `tools/make_font.py` (`SOURCES`). Shinonome and efont are served over http only (their
+host has no https); the SHA-256 pins make that safe. `make_font.py build` writes `FONTS-LICENCES.txt` beside the files
+with every source's pin and its licence in its own words: Shinonome's `LICENSE` and `AUTHORS` (the authors who do not
+exercise their rights), Misaki's copyright line and licence, misc-fixed's `COPYING`, Unifont's notice, and efont's
+`COPYRIGHT`, its `README`'s parts list and `README.baekmuk` (the Baekmuk notice, kept with the 14 and 12 px files);
+the release ships it with the fonts, among the attributions ADR-0010 lists. Under GPL-3.0-only, the release's licence, the Unifont glyphs are used under the GPL
 choice of their dual licence; the other sources are public domain, a permissive grant, or BSD.
 
 Considered and not used: M+ bitmap fonts 2.2.4 (free licence; its 12 px kanji are 12 × 13 and Shinonome 12 covers the
@@ -91,13 +101,13 @@ file with its key filter) and `vndb-names.vjdict` sha256 `46e1ec9a…405`; the f
 
 | Text | Drawn with | Distinct code points covered | Characters covered |
 |---|---|---:|---:|
-| headwords and their readings | `rubi_ja16.rfnt` | 7,223 of 7,612 (94.89 %) | 99.9912 % of 4,831,008 |
+| headwords and their readings | `rubi_ja16.rfnt`, else the 12 px set | 7,226 of 7,612 (94.93 %) | 99.9913 % of 4,831,008 |
 | definitions | 12 px, else the Japanese size | 5,804 of 5,956 (97.45 %) | 99.9997 % of 64,862,926 |
-| kanji lines | 16 px kanji, 12 px meanings | 6,719 of 6,927 (97.00 %) | 99.9989 % of 18,805,882 |
+| kanji lines | 16 px kanji, 12 px meanings | 6,718 of 6,927 (96.98 %) | 99.9989 % of 18,805,882 |
 | the headwords' kana as 8 px readings | `rubi_latin.rfnt` | 175 of 177 | 99.9995 % (゠ ゟ missing) |
-| the hook farm's lines, 18 titles with text | `rubi_ja16.rfnt` | 2,513 of 2,513 | 100 % of 546,239 |
+| the hook farm's lines, 18 titles with text | `rubi_ja16.rfnt`, else the 12 px set | 2,513 of 2,513 | 100 % of 546,239 |
 
-At 14 and 12 px, where more of the extra list fits, the headwords' coverage is 7,571 of 7,612 distinct (99.9983 % of
+At 14 and 12 px, where more of the extra list fits, the headwords' coverage is 7,575 of 7,612 distinct (99.9984 % of
 characters), the definitions' 99.9999 % and the kanji lines' 99.9998 % [measured: the same inputs]. What is missing
 at 16 px is rare kanji (the most frequent: 𦬇 U+26B07, 鰘, 螈, 迱) that no budget-sized file can hold with the CP932
 set; each is drawn as a box and logged once.

@@ -74,6 +74,7 @@ add_library(rubi_ui STATIC
   ${CMAKE_SOURCE_DIR}/ui/font_builtin.c
   ${CMAKE_SOURCE_DIR}/ui/layout.c
   ${CMAKE_SOURCE_DIR}/ui/nav.c
+  ${CMAKE_SOURCE_DIR}/ui/boxdraw.c
   ${CMAKE_SOURCE_DIR}/ui/screens.c
   ${RUBI_VITA}/core/utf.c
   ${RUBI_VITA}/core/text_rows.c
@@ -84,10 +85,12 @@ add_library(rubi_ui STATIC
 target_include_directories(rubi_ui PUBLIC ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/ui ${RUBI_VITA}/core)
 target_link_libraries(rubi_ui PUBLIC rubi_core)
 set(RUBI_TEST_FONTS ${CMAKE_BINARY_DIR}/fonts-test)
-add_custom_command(OUTPUT ${RUBI_TEST_FONTS}/test_ja16.rfnt ${RUBI_TEST_FONTS}/test_latin.rfnt
+add_custom_command(OUTPUT ${RUBI_TEST_FONTS}/test_ja16.rfnt ${RUBI_TEST_FONTS}/test_ja12.rfnt
+                          ${RUBI_TEST_FONTS}/test_latin.rfnt
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/make_font.py test --out ${RUBI_TEST_FONTS}
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/make_font.py)
-add_custom_target(rubi_test_fonts ALL DEPENDS ${RUBI_TEST_FONTS}/test_ja16.rfnt ${RUBI_TEST_FONTS}/test_latin.rfnt)
+add_custom_target(rubi_test_fonts ALL DEPENDS ${RUBI_TEST_FONTS}/test_ja16.rfnt ${RUBI_TEST_FONTS}/test_ja12.rfnt
+                                              ${RUBI_TEST_FONTS}/test_latin.rfnt)
 foreach(t render font layout nav screens)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} rubi_ui rubi_core)

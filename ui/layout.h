@@ -12,11 +12,12 @@
  * 6 x 8 ASCII font draws everything, with its ASCII stand-ins for the few symbols the messages use.
  *
  * Readings (the owner's request; Rubi for Vita has none over its text). A reading is centred over its word (a VjoRuby
- * range). One wider than its base either overhangs a neighbouring kana by at most one reading character (8 px at
- * 8 px readings: a kana of the same row that is in no reading's base and that no other reading overhangs), or the
- * base is spaced out to the reading's width (the space spread 1:2:1 around its characters). A reading at a row's
- * start or end overhangs the 8 px margin instead of a kana. So no two readings ever overlap. Line breaks follow Rubi's
- * core/linebreak.c (vjo_break_next), never inside a reading's base. */
+ * range). One wider than its base by at most one reading character (8 px) overhangs: onto a neighbouring kana of the
+ * same row that is in no reading's base, by at most half of that kana on each side, or onto the 8 px margin at a
+ * row's start or end; otherwise the base is spaced out to the reading's width (the space spread 1:2:1 around its
+ * characters). So no two readings ever overlap. A reading wider than a row, one whose base is wider than a row or
+ * holds a space, and one too wide for its base's cells to be spaced to are left out (RubiTextLayout.dropped_rubies,
+ * for the log). Line breaks follow Rubi's core/linebreak.c (vjo_break_next), never inside a reading's base. */
 #ifndef RUBI_UI_LAYOUT_H
 #define RUBI_UI_LAYOUT_H
 #include <stddef.h>
@@ -58,7 +59,7 @@ typedef struct {
     int n_missing, more;
 } RubiFonts;
 
-/* fonts with the two files (either may be NULL: then the built-in font draws). */
+/* fonts with the two files: both, or (one of them NULL or empty) neither: then the built-in font draws everything. */
 void rubi_fonts_init(RubiFonts *f, const RubiFont *ja, const RubiFont *latin, int ja_px);
 /* 1 when neither file is there: everything is drawn with the built-in font. */
 int rubi_fonts_builtin_only(const RubiFonts *f);
@@ -164,7 +165,7 @@ typedef struct {
     int n_parts;
     int ja_px, top, bottom;   /* the panel's rows on the screen */
     int n_lines, scroll;      /* scroll: the first line shown */
-    int truncated;            /* more lines than RUBI_BODY_MAX_LINES: the last ends with "…" */
+    int truncated;            /* more lines than RUBI_BODY_MAX_LINES: those past it are not kept (▼ stays drawn) */
     uint8_t line_part[RUBI_BODY_MAX_LINES];
     uint16_t line_unit[RUBI_BODY_MAX_LINES];  /* where it starts in its part: a UTF-16 unit or a UTF-8 byte */
     uint16_t line_end[RUBI_BODY_MAX_LINES];   /* where it ends (its break or the part's end) */

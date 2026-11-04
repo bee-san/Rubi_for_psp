@@ -502,11 +502,24 @@ def ja_candidates(pool: Pool, px: int):
     return out
 
 
+def jis_alternates():
+    """JIS X 0208's own code points for the cells CP932 decodes elsewhere (〜 ‖ − ¢ £ ¬): dictionary and UTF-8 hook
+    text use them."""
+    out = []
+    for j1 in range(0x21, 0x7F):
+        for j2 in range(0x21, 0x7F):
+            a, b = jis_unicode(j1 << 8 | j2)
+            if a is not None and b is not None:
+                out.append(b)
+    return out
+
+
 def required_ja():
-    """The Japanese files' required code points, in order: the decoder's, Latin-1, General Punctuation, the UI's."""
+    """The Japanese files' required code points, in order: the decoder's, Latin-1, General Punctuation, the UI's, and
+    JIS X 0208's own code points where CP932 differs."""
     req = []
     seen = set()
-    for cp in cp932_codepoints() + LATIN1 + GENERAL_PUNCTUATION + UI_SYMBOLS:
+    for cp in cp932_codepoints() + LATIN1 + GENERAL_PUNCTUATION + UI_SYMBOLS + jis_alternates():
         if cp not in seen:
             seen.add(cp)
             req.append(cp)
@@ -611,10 +624,13 @@ def rounded(n: int) -> int:
 
 # Each source's licence as its archive states it: (member, encoding, how much of it); docs/fonts.md has the summary.
 LICENCE_FILES = {
-    "shinonome": ("LICENSE", "euc_jp", None),
-    "misaki": ("misaki.txt", "utf-8", ("ライセンス", "制作履歴")),
-    "misc-fixed": ("COPYING", "utf-8", None),
-    "efont": ("COPYRIGHT", "utf-8", None),
+    "shinonome": [("LICENSE", "euc_jp", None), ("AUTHORS", "euc_jp", None)],
+    "misaki": [("misaki.txt", "utf-8", ("Copyright", "-------")), ("misaki.txt", "utf-8", ("ライセンス", "制作履歴"))],
+    "misc-fixed": [("COPYING", "utf-8", None)],
+    # efont's own licence, its parts list (the 12 and 14 px fonts hold Baekmuk glyphs, which need their notice kept),
+    # and that notice
+    "efont": [("COPYRIGHT", "utf-8", None), ("README", "utf-8", ("efont-unicode-bdf", "16 pixels")),
+              ("README.baekmuk", "utf-8", None)],
 }
 
 
@@ -627,18 +643,18 @@ def licence_texts(pool: Pool) -> str:
            "files are distributed under the GNU GPL with the release.", ""]
     for name, src in SOURCES.items():
         out += [f"== {name}: {src['url']}", f"   sha256 {src['sha256']}", f"   {src['licence']}"]
-        if name in LICENCE_FILES:
-            member, enc, cut = LICENCE_FILES[name]
+        for member, enc, cut in LICENCE_FILES.get(name, []):
             text = archive_member(source_path(name, pool.cache, pool.fetch), member).decode(enc, "replace")
             if cut:
-                a, b = text.find(cut[0]), text.find(cut[1])
+                a = text.find(cut[0])
+                b = text.find(cut[1], a + 1)
                 text = text[a:b if b > a else None]
-            out += ["", text.strip(), ""]
-        elif name == "unifont-jp":
+            out += ["", f"-- {member}" + (" (part)" if cut else ""), "", text.strip(), ""]
+        if name == "unifont-jp":
             props = archive_member(source_path(name, pool.cache, pool.fetch), "")[:4096].decode("utf-8", "replace")
             m = re.search(r'^COPYRIGHT "(.*)"$', props, re.M)
             out += ["", m.group(1) if m else "(see the BDF's COPYRIGHT)", ""]
-        else:
+        if name not in LICENCE_FILES and name != "unifont-jp":
             out.append("")
     return "\n".join(out) + "\n"
 
@@ -706,15 +722,21 @@ TEST_JA_FULL = ([*range(0x3041, 0x3097), *range(0x30A1, 0x30FB), 0x30FC, 0x3000,
                    "私彼何時間前後先生気持自分電車駅家帰明天"])
 TEST_JA_HALF = [*range(0x20, 0x7F), *range(0xFF61, 0xFFA0), 0x00B7, 0x00E9]
 TEST_LATIN_EN = [*range(0x20, 0x7F), 0x00B7, 0x00D7, 0x00E9, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026,
-                 0x2190, 0x2191, 0x2192, 0x2193, 0x221A, 0x25A1, 0x25B2, 0x25B3, 0x25BC, 0x25CB]
+                 0x2190, 0x2191, 0x2192, 0x2193, 0x2212, 0x221A, 0x25A1, 0x25B2, 0x25B3, 0x25BC, 0x25CB, 0x2665]
 TEST_READING_FULL = [*range(0x3041, 0x3097), *range(0x30A1, 0x30FB), 0x30FC]
 TEST_READING_HALF = [*range(0x20, 0x7F)]
 
 
+def test_ja(px: int) -> bytes:
+    """A synthetic Japanese file of one size: the release file's strike shapes, the test's code points."""
+    full, half = JA_SIZES[px]["full"], JA_SIZES[px]["half"]
+    return write_rfnt([full + ({cp: synthetic(cp, full[1], full[2]) for cp in TEST_JA_FULL},),
+                       half + ({cp: synthetic(cp, half[1], half[2]) for cp in TEST_JA_HALF},)])
+
+
 def test_fonts():
     """(rubi_ja16.rfnt, rubi_latin.rfnt) bytes of the synthetic test fonts: the release files' strike shapes."""
-    ja = write_rfnt([JA_SIZES[16]["full"] + ({cp: synthetic(cp, 16, 16) for cp in TEST_JA_FULL},),
-                     JA_SIZES[16]["half"] + ({cp: synthetic(cp, 8, 16) for cp in TEST_JA_HALF},)])
+    ja = test_ja(16)
     latin = write_rfnt([LATIN_SYMBOLS + ({cp: synthetic(cp, 12, 12) for cp in LATIN_SYMBOL_CPS},),
                         LATIN_STRIKE + ({cp: synthetic(cp, 6, 12) for cp in TEST_LATIN_EN},),
                         READING_FULL + ({cp: synthetic(cp, 8, 8) for cp in TEST_READING_FULL},),
@@ -727,6 +749,7 @@ def cmd_test(args):
     out.mkdir(parents=True, exist_ok=True)
     ja, latin = test_fonts()
     (out / "test_ja16.rfnt").write_bytes(ja)
+    (out / "test_ja12.rfnt").write_bytes(test_ja(12))
     (out / "test_latin.rfnt").write_bytes(latin)
     return 0
 
@@ -896,7 +919,8 @@ def cmd_coverage(args):
     if args.dict:
         parts = dictionary_counts(args.dict)
         print("dictionary bundle (" + ", ".join(Path(d).name for d in args.dict) + "):")
-        print(coverage_line(f"headwords at {args.px} px", parts["headwords"], lambda cp: cp in ja_set))
+        print(coverage_line(f"headwords at {args.px} px, else 12 px", parts["headwords"],
+                            lambda cp: cp in ja_set or cp in en_set))
         print(coverage_line("definitions at 12 px, else the Japanese size", parts["definitions"],
                             lambda cp: cp in en_set or cp in ja_set))
         print(coverage_line(f"kanji lines (kanji at {args.px} px, the rest at 12 px)", parts["kanji lines"],
@@ -909,10 +933,10 @@ def cmd_coverage(args):
         print("hook farm lines:")
         total = {}
         for title, counts in sorted(farm.items()):
-            print(coverage_line(title, counts, lambda cp: cp in ja_set))
+            print(coverage_line(title, counts, lambda cp: cp in ja_set or cp in en_set))
             for cp, n in counts.items():
                 total[cp] = total.get(cp, 0) + n
-        print(coverage_line("all titles", total, lambda cp: cp in ja_set))
+        print(coverage_line("all titles", total, lambda cp: cp in ja_set or cp in en_set))
     return 0
 
 

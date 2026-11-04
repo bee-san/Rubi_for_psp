@@ -18,8 +18,10 @@
 void rubi_fonts_init(RubiFonts *f, const RubiFont *ja, const RubiFont *latin, int ja_px)
 {
     memset(f, 0, sizeof(*f));
-    f->ja = ja && ja->n > 0 ? ja : NULL;
-    f->latin = latin && latin->n > 0 ? latin : NULL;
+    if (ja && latin && ja->n > 0 && latin->n > 0) { /* one without the other cannot lay a line out: neither */
+        f->ja = ja;
+        f->latin = latin;
+    }
     f->ja_px = ja_px == 12 || ja_px == 14 ? ja_px : 16;
 }
 
@@ -77,6 +79,7 @@ void rubi_cell(RubiFonts *f, uint32_t cp, int px, RubiCell *cell)
 {
     RubiGlyph m;
     memset(cell, 0, sizeof(*cell));
+    px = px < 1 ? 1 : px > RUBI_FONT_MAX_PX ? RUBI_FONT_MAX_PX : px; /* a span's size from the caller */
     if (cp == '\t')
         cp = ' ';
     if (rubi_fonts_builtin_only(f)) {
@@ -104,10 +107,15 @@ void rubi_cell(RubiFonts *f, uint32_t cp, int px, RubiCell *cell)
         cell->descent = m.h - m.ascent;
         return;
     }
-    if (from(f->ja, px, cp, cell) || from(f->latin, px, cp, cell))
+    /* a 12 px span is English: the English set first (at font_px_ja = 12 the Japanese file has 12 px too) */
+    if (px == RUBI_LAYOUT_EN_PX ? from(f->latin, px, cp, cell) || from(f->ja, px, cp, cell)
+                                : from(f->ja, px, cp, cell) || from(f->latin, px, cp, cell))
         return;
     /* the English set lacks it: the Japanese size (design §6.3) */
     if (px != f->ja_px && px != RUBI_LAYOUT_RUBY_PX && from(f->ja, f->ja_px, cp, cell))
+        return;
+    /* the Japanese file lacks it and the English set has it (♥, −): its 12 px glyph on the same baseline */
+    if (px == f->ja_px && from(f->latin, RUBI_LAYOUT_EN_PX, cp, cell))
         return;
     /* nobody has it: a box of the size's cell */
     if (!rubi_font_metrics(f->ja, px, &m) && !rubi_font_metrics(f->latin, px, &m)) {
@@ -332,9 +340,13 @@ static void map_rubies(RubiTextLayout *L, RubiFonts *f, int nr)
             widest = L->w[k] > widest ? L->w[k] : widest;
         }
         extra = read_w - base_w;
-        if (read_w > CONTENT_W || (extra > 0 && widest + (extra + count - 1) / count > 255)) {
-            /* wider than a row, or than its characters' cells (8 bits each) can be spaced to: dropped, counted for the
-             * log, rather than drawn over its neighbours */
+        for (int k = first; k < first + count; k++)
+            if (L->flags[k] & FLAG_SPACE)
+                base_w = CONTENT_W + 1; /* a space in a base: rows may break there, so it cannot be one cluster */
+        if (read_w > CONTENT_W || base_w > CONTENT_W || (extra > 0 && widest + (extra + count - 1) / count > 255)) {
+            /* wider than a row (the reading or its base), a space in its base, or wider than its characters' cells
+             * (8 bits each) can be spaced to: dropped, counted for the log, rather than drawn past the screen's edge
+             * or over its neighbours */
             for (int k = first; k < first + count; k++)
                 L->flags[k] &= (uint8_t)~FLAG_BASE;
             L->dropped_rubies++;
@@ -678,8 +690,8 @@ void rubi_body_clear(RubiBody *b, int ja_px, int top, int bottom)
 {
     memset(b, 0, sizeof(*b));
     b->ja_px = ja_px;
-    b->top = top;
-    b->bottom = bottom;
+    b->top = top < 0 ? 0 : top > RUBI_FB_MAX_SIDE ? RUBI_FB_MAX_SIDE : top;
+    b->bottom = bottom < b->top ? b->top : bottom > RUBI_FB_MAX_SIDE ? RUBI_FB_MAX_SIDE : bottom;
 }
 
 int rubi_body_add_styled(RubiBody *b, const VjoStyled *s)
@@ -856,11 +868,8 @@ int rubi_body_max_scroll(const RubiBody *b)
 int rubi_body_scroll(RubiBody *b, int lines)
 {
     int was = b->scroll, max = rubi_body_max_scroll(b);
-    b->scroll += lines;
-    if (b->scroll > max)
-        b->scroll = max;
-    if (b->scroll < 0)
-        b->scroll = 0;
+    int64_t to = (int64_t)b->scroll + lines;
+    b->scroll = to > max ? max : to < 0 ? 0 : (int)to;
     return b->scroll != was;
 }
 

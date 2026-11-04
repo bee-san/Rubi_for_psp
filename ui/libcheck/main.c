@@ -26,7 +26,7 @@ int module_start(SceSize args, void *argp)
     RubiMsgArgs a = {"P9", 1800, 2754, "rubi_ja16.rfnt", NULL};
     rubi_font_load(&font, argp, args); /* argp is never a font: this rejects it, through every check */
     rubi_screen_init(&screen, NULL, NULL, 16);
-    rubi_screen_footer(&screen, 1, 1, 1);
+    rubi_screen_footer(&screen, 1, 1, 1, NULL);
     rubi_screen_text(&screen, "\xE3\x81\x82", 3, NULL, NULL);
     rubi_message_text(RUBI_MSG_OPEN_NO_MEMORY, &a, line, sizeof(line));
     rubi_screen_status(&screen, RUBI_STATUS_TEXT, line, 1);
@@ -35,7 +35,7 @@ int module_start(SceSize args, void *argp)
     rubi_nav_begin(&nav, &cfg, 0, 0);
     rubi_nav_frame(&nav, &in, "\xE3\x81\x82", 3, &rows, 0, &r);
     rubi_band_show(&fb, band, sizeof(band), line);
-    rubi_band_restore(&fb, band);
+    rubi_band_restore(&fb, band, sizeof(band));
     return 1; /* SCE_KERNEL_NO_RESIDENT: unloaded at once */
 }
 

@@ -17,8 +17,9 @@
 #error RUBI_TEST_FONTS: the directory tools/make_font.py test wrote
 #endif
 
-FX uint8_t *fx_ja_data, *fx_latin_data;
-FX RubiFont fx_ja, fx_latin;
+FX uint8_t *fx_ja_data, *fx_ja12_data, *fx_latin_data;
+FX size_t fx_latin_len;
+FX RubiFont fx_ja, fx_ja12, fx_latin;
 
 FX uint8_t *fx_read(const char *name, size_t *len)
 {
@@ -45,12 +46,15 @@ FX uint8_t *fx_read(const char *name, size_t *len)
 /* The test fonts, loaded once. */
 FX void fx_fonts(void)
 {
-    size_t a, b;
+    size_t a, b, c;
     if (fx_ja_data)
         return;
     fx_ja_data = fx_read("test_ja16.rfnt", &a);
+    fx_ja12_data = fx_read("test_ja12.rfnt", &c);
     fx_latin_data = fx_read("test_latin.rfnt", &b);
-    if (rubi_font_load(&fx_ja, fx_ja_data, a) || rubi_font_load(&fx_latin, fx_latin_data, b)) {
+    fx_latin_len = b;
+    if (rubi_font_load(&fx_ja, fx_ja_data, a) || rubi_font_load(&fx_latin, fx_latin_data, b) ||
+        rubi_font_load(&fx_ja12, fx_ja12_data, c)) {
         fprintf(stderr, "the test fonts do not load\n");
         exit(1);
     }

@@ -174,9 +174,14 @@ void rubi_fill(const RubiCanvas *c, RubiRect r, uint32_t rgb)
 
 void rubi_outline(const RubiCanvas *c, RubiRect r, uint32_t rgb)
 {
-    RubiRect top = r, bottom = r, left = r, right = r;
+    RubiRect top, bottom, left, right;
     if (r.w <= 0 || r.h <= 0)
         return;
+    /* far edges are off any canvas anyway: bring them within a margin of it first, so the sums below cannot overflow */
+    r = rubi_rect_and(r, (RubiRect){-16, -16, RUBI_FB_MAX_SIDE + 32, RUBI_FB_MAX_SIDE + 32});
+    if (rubi_rect_empty(r))
+        return;
+    top = bottom = left = right = r;
     top.h = 1;
     rubi_fill(c, top, rgb);
     if (r.h > 1) {
@@ -332,6 +337,9 @@ static int worth_merging(RubiRect a, RubiRect b)
 
 void rubi_damage_add(RubiDamage *d, RubiRect r)
 {
+    /* what lies beyond twice the largest canvas is never drawn: cut it off, so bounding boxes stay exact */
+    r = rubi_rect_and(r, (RubiRect){-2 * RUBI_FB_MAX_SIDE, -2 * RUBI_FB_MAX_SIDE, 5 * RUBI_FB_MAX_SIDE,
+                                    5 * RUBI_FB_MAX_SIDE});
     if (rubi_rect_empty(r))
         return;
     /* Each pass either inserts r (and returns) or takes one rectangle out of the list into r: at most

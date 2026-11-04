@@ -69,8 +69,8 @@ size_t rubi_band_bytes(const RubiFb *fb);
 /* Saves the rows into buf (cap bytes), then draws the band and text (one line, the built-in font). Returns 0, or -1
  * (fb not usable, or buf too small: nothing is drawn or saved). */
 int rubi_band_show(const RubiFb *fb, void *buf, size_t cap, const char *text);
-/* Puts the saved rows back. */
-void rubi_band_restore(const RubiFb *fb, const void *buf);
+/* Puts the saved rows back from buf (cap bytes, as rubi_band_show filled it). Returns 0, or -1 (nothing restored). */
+int rubi_band_restore(const RubiFb *fb, const void *buf, size_t cap);
 
 /* ---- the status line: the newest of its slots (design §6.4, Rubi's body order) */
 enum { RUBI_STATUS_LOOKUP, RUBI_STATUS_TEXT, RUBI_STATUS_QUEUE, RUBI_STATUS_CARD, RUBI_STATUS_SLOTS };
@@ -105,23 +105,24 @@ typedef struct {
     uint8_t status_error[RUBI_STATUS_SLOTS];
     uint32_t status_seq[RUBI_STATUS_SLOTS], seq;
     char footer[RUBI_LINE_MAX];
-    int enter_circle; /* the system's confirm button is ○ (rubi_screen_footer) */
+    int enter_circle;   /* the system's confirm button is ○ (rubi_screen_footer) */
+    char close_name[16]; /* the toggle that closes, as the footer and the message screen name it ("L+R") */
     /* a message */
     char message[RUBI_LINE_MAX * 2];
     int message_error, message_close_hint;
     /* the box drawer, as drawn */
     const RubiBoxDraw *box;
     RubiRect drawn_box, drawn_cursor;
-    int drawn_anchored;
     char drawn_hint[RUBI_LINE_MAX];
+    uint32_t drawn_hint_rgb; /* the hint's first part's colour: a refused size is red */
     /* what to redraw */
     unsigned dirty;
     RubiDamage damage;
     int redraws; /* rectangles redrawn by the last rubi_screen_draw */
 } RubiScreen;
 
-/* A screen for an open: the fonts (either may be NULL: the built-in font then), the Japanese size. Nothing is shown
- * until the first draw, which draws everything. */
+/* A screen for an open: the two fonts (both, or with either NULL neither: the built-in font then), the Japanese size.
+ * Nothing is shown until the first draw, which draws everything. */
 void rubi_screen_init(RubiScreen *s, const RubiFont *ja, const RubiFont *latin, int ja_px);
 /* The shown text (laid out without readings until rubi_screen_rubies), with the earlier-line view's neighbours (NULL:
  * none). The highlight is cleared. */
@@ -142,9 +143,11 @@ void rubi_screen_warning(RubiScreen *s, const char *text);
 int rubi_screen_scroll(RubiScreen *s, int lines);
 /* A status slot's text (copied; NULL or "" clears it); the line shows the newest slot set. */
 void rubi_screen_status(RubiScreen *s, int slot, const char *text, int error);
-/* The footer: the system's confirm and cancel buttons, the card only with mining on, Cancel's box. */
-void rubi_screen_footer(RubiScreen *s, int enter_circle, int highlight_word, int mining);
-/* The message state (text: lines split at '\n'; close_hint: say that L + R closes); NULL goes back to reading. */
+/* The footer: the system's confirm and cancel buttons, the card only with mining on, Cancel's box, and the toggle that
+ * closes (close_name: "L+R", "SELECT", "SELECT+R" ...; NULL: "L+R"). */
+void rubi_screen_footer(RubiScreen *s, int enter_circle, int highlight_word, int mining, const char *close_name);
+/* The message state (text: lines split at '\n'; close_hint: say that the toggle closes, by the footer's name); NULL
+ * goes back to reading. */
 void rubi_screen_message(RubiScreen *s, const char *text, int error, int close_hint);
 /* The box drawer's state (the caller's RubiNav.box) while it is open; NULL goes back to reading. Call it again after
  * RUBI_ACT_BOX_CHANGED: only the box's edges, the cursor and the hint line are redrawn. */
