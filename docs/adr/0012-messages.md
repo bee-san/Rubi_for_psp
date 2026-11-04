@@ -8,8 +8,8 @@ not redrawn.
 **Decision.**
 - `rubi.prx` never draws; it logs.
 - `rubi_ui.prx` draws every message, with `rubi.rfnt` or, when that is missing, its built-in 6 × 8 ASCII font.
-- When the full and no-OCR tiers do not fit, a **message-only** open (the UI module and its stacks, 364,544 B) draws
-  one line by XOR over the frozen frame for 2 s and XORs it away, so it needs no frame backup.
+- When the full and no-OCR tiers do not fit, a **message-only** open (the UI module, its stacks and a 32 KiB band
+  buffer, 397,312 B) draws one opaque line over the frozen frame for 2 s, with the band's rows saved and restored.
 - A failure that leaves nothing to draw with is noted in `boot.txt` and said once at the next open that works.
 - Config problems, memory figures and missing files are shown in the status line, as Rubi for Vita shows them (the
   full list is in design §12).

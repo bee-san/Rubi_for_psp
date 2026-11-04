@@ -8,17 +8,21 @@ that streams from the Memory Stick.
 **Decision.**
 - `boot.txt` keeps Rubi's `vjoboot1` record, padded to a fixed 160 B and overwritten in place.
 - Stages, in Rubi's numbering: 1 started (first thing in `module_start`), 2 hooks installed (at start), 4 `ok` at a
-  clean exit (the exit hooks: `sceKernelExitGame`, and SystemControl's `LoadExec`/`ExitVSH` paths on CFW: one in-place
-  write while the game ends) or at the first overlay close (while the game is frozen). No timer write during play.
+  clean exit or at the first overlay close (while the game is frozen). The clean exit is marked from `rubi.prx`'s
+  `module_reboot_phase` at phase 3, which every exit path reaches through LoadExec, on its 32 KiB reboot thread: one
+  in-place write, no module-manager call. No timer write during play.
+- A previous session that reached stage 2 with the overlay closed keeps `failures` unchanged before the decision, so
+  power-offs and flat batteries cannot make safe mode sticky; only crashes before stage 2 or with the overlay open can.
 - Rubi's decision table chooses the next start. A safe start installs nothing, writes itself complete (`inert = 1`)
   and unloads itself.
 - `open=1` after the freeze and `open=0` before the release, both while frozen; an open left behind disables the
   overlay (not text capture) at the next start.
 - Holding L + R at start resets the record; the next working open says why a start was safe (ADR-0012).
 
-**Consequences.** A quit from the game or the HOME menu is a clean start; a crash or a power cut costs one safe start;
-a broken build costs at most two crashes. The exit hook's write is the one Memory Stick write on a game thread, and
-it happens as the game ends.
+**Consequences.** A quit from the game, the HOME menu or a CFW exit chord is a clean start; a crash or a power cut
+costs one safe start; a build that crashes at start costs at most two crashes. A hook bug that crashes during play
+alternates normal and safe starts instead of sticking (the owner may prefer sticking: one line to change). In sticky
+safe mode L + R does nothing, so `INSTALL.md` says how to reset.
 
 **Alternatives.** `ok` after a timer (a write during play, and quits within the timer count as failures). A per-title
 record (a broken build would crash every title once). An exception handler (complex on a PSP; later, debug only).
