@@ -339,7 +339,8 @@ def test_debug_skips_unfinished_step(args):
           "the unfinished step is named", r)
     check("probe load p1: skipped: it did not finish in an earlier run" in log and "probe load p1: loaded" not in log,
           "the unfinished step is skipped", r)
-    check("probe thread p1: created" in log and "probe frame p1" in log, "the other steps still run", r)
+    check("probe thread p1: created" in log and "probe frame p1" in log and "probe nub at rest" in log,
+          "the other steps still run", r)
     rec = (r.dir / "probe.txt").read_bytes()
     check(len(rec) == 64 and rec.startswith(b"rubiprobe1 run=5 step=0 skip=0x10 "), f"probe.txt: {rec!r}", r)
     return r

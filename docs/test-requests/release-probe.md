@@ -24,6 +24,8 @@ most of the measurements run.
 2. **Watch the screen while the game starts.** Before the game's first picture you should see colour bars standing
    side by side (white, yellow, cyan, green, magenta, red, blue, black) for about 1.5 s, then the same colours lying
    in stripes, one above the other, for about 1.5 s. Note which of the two you saw: both, only the first, or neither.
+   The game starts a few seconds later than without Rubi: the probe runs before it (about 3 s of patterns and the
+   dictionary's reads [estimate]).
 3. **Do not touch the analog stick** from the moment you start the game until its first screen (Rubi samples where
    it rests).
 4. Let the game run for at least 2 minutes: play, or leave it on its title screen.

@@ -325,6 +325,8 @@ static void nub_test(void)
     int prev = -1, old;
     uint32_t t0, last = 0xFFFFFFFFu;
     char line[176];
+    if (!step_begin(RUBI_STEP_NUB))
+        return;
     sceCtrlGetSamplingMode(&prev);
     old = sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     rubi_nub_init(&nub);
@@ -340,6 +342,7 @@ static void nub_test(void)
     sceCtrlSetSamplingMode(old >= 0 ? old : (prev >= 0 ? prev : 0));
     rubi_nub_line(&nub, (now_us() - t0) / 1000u, line, sizeof(line));
     rubi_log("probe %s (kernel sampling mode was %d)", line, prev);
+    step_end();
 }
 
 /* Design §17 item 2: the test module loaded into pid with mpidtext = mpiddata = pid, started, stopped and unloaded,

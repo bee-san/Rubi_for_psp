@@ -21,6 +21,7 @@ int main(void)
     CHECK(strcmp(rubi_probe_step_name(RUBI_STEP_LOAD + rubi_probe_slot(9)), "load p9") == 0);
     CHECK(strcmp(rubi_probe_step_name(RUBI_STEP_THREAD + rubi_probe_slot(11)), "thread p11") == 0);
     CHECK(strcmp(rubi_probe_step_name(RUBI_STEP_FRAME), "frame") == 0 && rubi_probe_step_name(99)[0] == '?');
+    CHECK(strcmp(rubi_probe_step_name(RUBI_STEP_NUB), "nub") == 0 && rubi_probe_step_name(-1)[0] == '?');
 
     /* the record: fixed 64 B, in place, round trip */
     r.run = 3;

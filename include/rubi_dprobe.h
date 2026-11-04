@@ -15,6 +15,7 @@ enum {
     RUBI_STEP_NONE = 0,
     RUBI_STEP_FRAME = 1,  /* at start: a framebuffer in VRAM, then one in the first extra partition (design §17 item 9) */
     RUBI_STEP_READ = 2,   /* at start: the dictionary's sequential and random read times */
+    RUBI_STEP_NUB = 3,    /* RubiMain: the nub's resting values, the kernel's sampling slot in analog mode (item 10) */
     RUBI_STEP_LOAD = 4,   /* + slot: the test module loaded into a partition with mpidtext/mpiddata (item 2) */
     RUBI_STEP_THREAD = 8, /* + slot: a thread whose stack is in that partition (stackMpid, item 2) */
     RUBI_STEPS = 12

@@ -2,7 +2,7 @@
 #include "../include/rubi_fmt.h"
 
 static const char *const step_names[RUBI_STEPS] = {
-    "none", "frame", "read", "?", "load p1", "load p8", "load p9", "load p11",
+    "none", "frame", "read", "nub", "load p1", "load p8", "load p9", "load p11",
     "thread p1", "thread p8", "thread p9", "thread p11",
 };
 
