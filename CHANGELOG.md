@@ -22,6 +22,14 @@
   recovery.
 - PPSSPP: RubiMain no longer spins under PPSSPPHeadless (its `sceKernelSleepThread` is missing there), and the PSP
   code no longer trusts the kernel `memset`'s return value (PPSSPP's returns 0).
+- The overlay's libraries for `rubi_ui.prx` (docs/overlay.md): the renderer (the display's four pixel formats, any
+  stride, restoring from the frame backup, redrawing only what changed), the bitmap fonts and `tools/make_font.py`
+  (16 px Japanese by default with every character Rubi for Vita's CP932 decoder produces, 14 and 12 px as options, a
+  12 px English set and 8 px readings, from pinned public-domain and freely licensed pixel fonts: docs/fonts.md), the
+  built-in 6 × 8 font for messages without the font files, the layout (the text with readings over its words, Rubi's
+  dictionary entry, the status line, the footer), navigation (Rubi's cursor model, the d-pad and nub rules, L / R
+  scroll, the close chord, △ and □ on release or held, the box drawer without touch) and every message of design §12,
+  with the message-only band. Host-tested; not run on a PSP yet.
 - The resident module's skeleton: the boot guard (Rubi for Vita's decision, `boot.txt` as a fixed 160 B record
   overwritten in place), the log (renamed to `log.old.txt` past 64 KiB), the memory probe's lines (each existing
   partition's free and largest block at start; never a free-size call for a missing partition), the platform

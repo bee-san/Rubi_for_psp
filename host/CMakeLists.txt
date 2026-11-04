@@ -64,3 +64,42 @@ add_test(NAME compat_libc COMMAND test_compat_libc)
 # host/dict_tool.c, run by hand (docs/dictionary.md).
 add_executable(rubi_dict_tool dict_tool.c)
 target_link_libraries(rubi_dict_tool rubi_vita_posix rubi_dict)
+
+# The overlay's libraries (ui/: renderer, fonts, layout, navigation, screens) with the Rubi for Vita text code they
+# use, compiled from the submodule; and the synthetic test fonts tools/make_font.py writes into the build directory
+# (the release fonts are never in the repository).
+add_library(rubi_ui STATIC
+  ${CMAKE_SOURCE_DIR}/ui/render.c
+  ${CMAKE_SOURCE_DIR}/ui/font.c
+  ${CMAKE_SOURCE_DIR}/ui/font_builtin.c
+  ${CMAKE_SOURCE_DIR}/ui/layout.c
+  ${CMAKE_SOURCE_DIR}/ui/nav.c
+  ${CMAKE_SOURCE_DIR}/ui/screens.c
+  ${RUBI_VITA}/core/utf.c
+  ${RUBI_VITA}/core/text_rows.c
+  ${RUBI_VITA}/core/linebreak.c
+  ${RUBI_VITA}/core/styled.c
+  ${RUBI_VITA}/core/entries.c
+  ${RUBI_VITA}/core/arena.c)
+target_include_directories(rubi_ui PUBLIC ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/ui ${RUBI_VITA}/core)
+target_link_libraries(rubi_ui PUBLIC rubi_core)
+set(RUBI_TEST_FONTS ${CMAKE_BINARY_DIR}/fonts-test)
+add_custom_command(OUTPUT ${RUBI_TEST_FONTS}/test_ja16.rfnt ${RUBI_TEST_FONTS}/test_latin.rfnt
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/make_font.py test --out ${RUBI_TEST_FONTS}
+  DEPENDS ${CMAKE_SOURCE_DIR}/tools/make_font.py)
+add_custom_target(rubi_test_fonts ALL DEPENDS ${RUBI_TEST_FONTS}/test_ja16.rfnt ${RUBI_TEST_FONTS}/test_latin.rfnt)
+foreach(t render font layout nav screens)
+  add_executable(test_${t} tests/test_${t}.c)
+  target_link_libraries(test_${t} rubi_ui rubi_core)
+  target_compile_definitions(test_${t} PRIVATE RUBI_TEST_FONTS="${RUBI_TEST_FONTS}")
+  add_dependencies(test_${t} rubi_test_fonts)
+  add_test(NAME ${t} COMMAND test_${t})
+endforeach()
+# The sample overlay, written as PPM files into the build directory for review (never committed); with the test fonts
+# here, with the release fonts by hand: overlay_sample build/fonts /tmp/overlay
+add_executable(overlay_sample overlay_sample.c)
+target_link_libraries(overlay_sample rubi_ui)
+add_dependencies(overlay_sample rubi_test_fonts)
+add_test(NAME overlay_sample COMMAND overlay_sample ${RUBI_TEST_FONTS} ${CMAKE_BINARY_DIR}/overlay_sample
+         test_ja16.rfnt test_latin.rfnt)
+add_test(NAME make_font COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/tests/test_make_font.py)
