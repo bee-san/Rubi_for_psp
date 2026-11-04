@@ -135,6 +135,29 @@ static void readings_fit_overhang_or_space_out(void)
     r[0] = fx_ruby(s, "今", 0, "きょう"); /* 24 over 16: 4 px onto の, 4 onto が */
     rubi_text_layout(&L, &fonts, s, strlen(s), r, 1, NULL, NULL);
     CHECK(L.ruby[0].mode == RUBI_RUBY_OVERHANG && L.ruby[0].x == 16 - 4 && L.x[2] == 32);
+    /* a reading too wide to space its base to (31 kana over one kanji: 248 px, a cell of 248 still fits 8 bits; 32
+     * would need 256) or wider than a row: left out and counted, never drawn over the neighbours */
+    {
+        static char wide[70 * 3 + 1];
+        wide[0] = 0;
+        for (int i = 0; i < 31; i++)
+            strcat(wide, "あ");
+        s = "の侍が";
+        r[0] = fx_ruby(s, "侍", 0, "x");
+        r[0].reading = wide, r[0].reading_len = strlen(wide);
+        rubi_text_layout(&L, &fonts, s, strlen(s), r, 1, NULL, NULL);
+        CHECK(L.n_rubies == 1 && L.ruby[0].mode == RUBI_RUBY_SPACED && L.w[1] == 248 && !L.dropped_rubies);
+        strcat(wide, "あ");
+        r[0].reading_len = strlen(wide);
+        rubi_text_layout(&L, &fonts, s, strlen(s), r, 1, NULL, NULL);
+        CHECK(L.n_rubies == 0 && L.dropped_rubies == 1 && L.w[1] == 16 && L.x[2] == 32);
+        for (int i = 0; i < 38; i++)
+            strcat(wide, "あ"); /* 70 kana, 560 px: wider than a row */
+        r[0].reading_len = strlen(wide);
+        r[1] = fx_ruby(s, "が", 0, "が");
+        rubi_text_layout(&L, &fonts, s, strlen(s), r, 2, NULL, NULL);
+        CHECK(L.n_rubies == 1 && L.ruby[0].index == 1 && L.dropped_rubies == 1 && !overlapping_readings());
+    }
     /* two readings onto one kana from both sides: each takes at most half of it, so they never meet */
     s = "東京と東京";
     r[0] = fx_ruby(s, "東京", 0, "とうきょう");
@@ -177,7 +200,8 @@ static void readings_never_overlap_random(void)
     static const char *const kana[] = {"あ", "い", "う", "の", "は", "に", "を", "っ", "ー", "カ", "タ", "ナ"};
     static const char *const other[] = {"、", "。", "「", "」", "A", "b", " ", "\n"};
     static const char *const readings[] = {"か", "がく", "とう", "きょう", "しょく", "としょかん", "うけたまわ", "い",
-                                           "さむらい", "こころざし", "ab", "いちごう"};
+                                           "さむらい", "こころざし", "ab", "いちごう",
+                                           "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめも"};
     for (int round = 0; round < 3000; round++) {
         char s[1024] = "";
         VjoRuby r[64];
@@ -191,7 +215,7 @@ static void readings_never_overlap_random(void)
                 for (int j = 0; j < run; j++)
                     strcat(s, kanji[rnd() % 25]);
                 if (nr < 64 && rnd() % 4) {
-                    const char *rd = readings[rnd() % 12];
+                    const char *rd = readings[rnd() % 13];
                     r[nr].start = start, r[nr].end = strlen(s), r[nr].reading = rd, r[nr].reading_len = strlen(rd);
                     nr++;
                 }
@@ -402,6 +426,10 @@ static void single_lines_and_boxes(void)
     w = rubi_run_draw(&c, &fonts, 8, 20, longline, strlen(longline), 12, VJO_RGB_TEXT, 200);
     CHECK(w <= 200 && w > 180);
     CHECK(fx_count(&fb, fx_rect(208, 0, 272, 40), VJO_RGB_TEXT) == 0); /* nothing past the room */
+    /* no room even for the mark: nothing */
+    memset(fx_shown, 0, sizeof(fx_shown));
+    CHECK(rubi_run_draw(&c, &fonts, 8, 20, longline, strlen(longline), 12, VJO_RGB_TEXT, 5) == 0);
+    CHECK(fx_count(&fb, fx_rect(0, 0, 480, 40), VJO_RGB_TEXT) == 0);
     /* a code point no font has: a box of its cell, recorded once however often it is drawn */
     fonts.n_missing = 0;
     rubi_cell(&fonts, 0x9F98, 16, &cell);

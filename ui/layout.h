@@ -106,6 +106,7 @@ typedef struct {
     int truncated;    /* the text had more characters than that */
     int ja_px, row_h; /* row_h: readings + Japanese + gap */
     int n_chars, n_rows, n_rubies;
+    int dropped_rubies; /* readings left out: wider than a row, or than their base can be spaced to (for the log) */
     int scroll;       /* the first text row shown */
     /* per character, in reading order (a CR has none) */
     uint16_t byte[RUBI_TEXT_MAX_CHARS], unit[RUBI_TEXT_MAX_CHARS];

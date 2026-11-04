@@ -200,8 +200,11 @@ int rubi_run_draw(const RubiCanvas *c, RubiFonts *f, int x, int baseline, const 
     if (!s)
         return 0;
     total = rubi_run_measure(f, s, n, px, NULL, NULL);
-    if (total > max_w) /* room for the mark */
+    if (total > max_w) { /* room for the mark; none at all: nothing is drawn */
         ell = rubi_run_measure(f, "\xE2\x80\xA6", 3, px, NULL, NULL);
+        if (ell > max_w)
+            return 0;
+    }
     while (run_next(&it, &cell)) {
         if (total > max_w && pen + cell.advance + ell > max_w)
             break;
@@ -322,14 +325,27 @@ static void map_rubies(RubiTextLayout *L, RubiFonts *f, int nr)
     }
     for (int i = 0; i < L->n_rubies; i++) {
         RubiRubyBox *b = &L->ruby[i];
-        int first = b->first, count = b->count, base_w = 0, read_w = reading_width(f, &L->rubies[b->index]);
+        int first = b->first, count = b->count, base_w = 0, widest = 0, read_w = reading_width(f, &L->rubies[b->index]);
         int extra, left = 0, right = 0, lroom, rroom;
-        for (int k = first; k < first + count; k++)
+        for (int k = first; k < first + count; k++) {
             base_w += L->w[k];
-        b->w = (uint16_t)(read_w > 0xFFFF ? 0xFFFF : read_w);
+            widest = L->w[k] > widest ? L->w[k] : widest;
+        }
+        extra = read_w - base_w;
+        if (read_w > CONTENT_W || (extra > 0 && widest + (extra + count - 1) / count > 255)) {
+            /* wider than a row, or than its characters' cells (8 bits each) can be spaced to: dropped, counted for the
+             * log, rather than drawn over its neighbours */
+            for (int k = first; k < first + count; k++)
+                L->flags[k] &= (uint8_t)~FLAG_BASE;
+            L->dropped_rubies++;
+            memmove(b, b + 1, (size_t)(L->n_rubies - i - 1) * sizeof(*b));
+            L->n_rubies--;
+            i--;
+            continue;
+        }
+        b->w = (uint16_t)read_w;
         b->mode = RUBI_RUBY_FITS;
         b->x = (int16_t)((base_w - read_w) / 2); /* relative to the base's start until the rows are set */
-        extra = read_w - base_w;
         if (extra <= 0)
             continue;
         /* a row's edge (the text's start or end, a line break) has the margin's 8 px; a kana of no base, half its
