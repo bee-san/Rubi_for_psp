@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Dictionary lookups and sentence readings, for the overlay (`ui/dict.c`, `ui/readings.c`): Rubi for Vita's lookup and
+  readings code, unchanged, on Rubi's `.vjdict` files in the data directory's `dict/` (`plaintext.vjdict` and
+  `vndb-names.vjdict` by default, with `names_first`), read with the PSP's kernel file calls; Rubi's popup entry
+  (headword, reading, rank, conjugation line, definitions, kanji lines, the other dictionaries' entries); readings
+  over the page's kanji computed sentence by sentence, the current range stopped by a cursor move and computed again.
+  In PPSSPP (an emulator) a lookup made a median of 10 file reads and a page of readings about 250 (docs/dictionary.md).
+  The overlay that shows them comes with the overlay and display parts. Not run on a PSP yet.
 - The memory probe build: the `-debug` zip's `rubi.prx` (`RUBI_DEBUG=1`, `plugin/debug/dprobe.c`) logs every existing
   partition at start and every 10 s, loads a 320 KiB test module (`rubi_probe.prx`) and a thread with a 32 KiB stack
   into P9, P11 and P8, logs P1's free size around each, times the dictionary's reads, samples the nub at rest, and
@@ -15,7 +22,6 @@
   recovery.
 - PPSSPP: RubiMain no longer spins under PPSSPPHeadless (its `sceKernelSleepThread` is missing there), and the PSP
   code no longer trusts the kernel `memset`'s return value (PPSSPP's returns 0).
-
 - The resident module's skeleton: the boot guard (Rubi for Vita's decision, `boot.txt` as a fixed 160 B record
   overwritten in place), the log (renamed to `log.old.txt` past 64 KiB), the memory probe's lines (each existing
   partition's free and largest block at start; never a free-size call for a missing partition), the platform

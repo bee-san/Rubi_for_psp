@@ -36,8 +36,8 @@ int rubi_dict_open(RubiDict *d, void *block, size_t size, const VjoConfig *cfg)
 {
     size_t session = (vjo_local_session_size() + 7u) & ~(size_t)7u;
     memset(d, 0, sizeof(*d));
-    /* the session and a lookup at its largest (local_dict.c SessionLookupFits) must fit */
-    if (!block || ((uintptr_t)block & 7u) || size < session + VJO_LOCAL_SCRATCH_BUDGET || !cfg)
+    /* the session and a lookup at its largest: Rubi's 64 KiB (local_dict.c SessionLookupFits) */
+    if (!block || ((uintptr_t)block & 7u) || size < RUBI_DICT_BLOCK || !cfg)
         return VJO_E_OOM;
     memset(block, 0, session); /* Rubi: zero the session before first use */
     rubi_dict_io_init(&d->io, &d->platform);
