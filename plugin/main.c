@@ -38,13 +38,36 @@ static void find_dir(SceSize args, void *argp)
     memcpy(g_rubi.dir, rubi_dir_candidates[0], strlen(rubi_dir_candidates[0]) + 1);
 }
 
-static int held_l(void)
+/* The buttons held as the game starts (kernel buffer). In self-test builds selftest.ini's "start_buttons = l+r" (any of
+ * l, r) stands in for them, so the PPSSPP tests can hold keys at start; the release build never reads that file. */
+static unsigned start_buttons(void)
 {
     SceCtrlData pad;
+#ifdef RUBI_SELFTEST
+    char path[RUBI_PATH_MAX + 16], buf[128];
+    int n, i;
+    rubi_path(path, sizeof(path), "selftest.ini");
+    n = rubi_io_read(path, buf, sizeof(buf) - 1);
+    if (n > 0) {
+        unsigned b = 0;
+        buf[n] = 0;
+        for (i = 0; buf[i]; i++)
+            if (!memcmp(buf + i, "start_buttons", 13)) {
+                int j;
+                for (j = i + 13; buf[j] && buf[j] != '\n'; j++) {
+                    if (buf[j] == 'l')
+                        b |= RUBI_START_BTN_L;
+                    if (buf[j] == 'r')
+                        b |= RUBI_START_BTN_R;
+                }
+                return b;
+            }
+    }
+#endif
     memset(&pad, 0, sizeof(pad));
     if (sceCtrlPeekBufferPositive(&pad, 1) < 0)
         return 0;
-    return (pad.Buttons & PSP_CTRL_LTRIGGER) && !(pad.Buttons & PSP_CTRL_RTRIGGER);
+    return pad.Buttons;
 }
 
 static int inert(const char *why)
@@ -67,8 +90,10 @@ static int rubi_main(SceSize args, void *argp)
     rubi_log_flush();
     {
         int free_bytes = sceKernelGetThreadStackFreeSize(0); /* an error code under PPSSPP, which lacks the call */
-        rubi_log("RubiMain stack free: %d of %u B%s", free_bytes, (unsigned)RUBI_STACK_RESIDENT,
-                 free_bytes < 0 ? " (not available here)" : "");
+        if (free_bytes < 0)
+            rubi_log("RubiMain stack free: not available here (0x%08x)", (unsigned)free_bytes);
+        else
+            rubi_log("RubiMain stack free: %d of %u B", free_bytes, (unsigned)RUBI_STACK_RESIDENT);
     }
     rubi_log_flush();
 #endif
@@ -80,18 +105,31 @@ static int rubi_main(SceSize args, void *argp)
 int module_start(SceSize args, void *argp)
 {
     SceUID th;
-    int decision;
+    int decision, reset = 0;
+    unsigned buttons;
     find_dir(args, argp);
     /* The boot guard runs first: before any hook, thread or allocation (AGENTS.md, memory rule 7). */
     g_rubi.safe = rubi_boot_init();
+    buttons = start_buttons();
+    if (rubi_start_wants_reset(buttons)) {
+        rubi_boot_reset(); /* L + R: a fresh record, and this start is a normal one (design §7, §12) */
+        g_rubi.safe = 0;
+        reset = 1;
+    }
     rubi_log_trim_at_start();
+    if (g_rubi.safe) { /* decided before any further read: no partition query, no disc read */
+        rubi_log("Rubi for PSP %s (%s) started, data %s", RUBI_VERSION, RUBI_BUILD, g_rubi.dir);
+        return inert(rubi_start_reason(RUBI_START_INERT_SAFE, rubi_boot_sticky()));
+    }
     g_rubi.ppsspp = rubi_probe_detect_ppsspp((int)args);
     rubi_discid_read(g_rubi.disc_id);
     rubi_log("Rubi for PSP %s (%s) started: game %s, platform %s, data %s", RUBI_VERSION, RUBI_BUILD,
              g_rubi.disc_id[0] ? g_rubi.disc_id : "none", g_rubi.ppsspp ? "PPSSPP" : "PSP", g_rubi.dir);
-    decision = rubi_start_decide(g_rubi.safe, g_rubi.disc_id[0] != 0, !g_rubi.safe && g_rubi.disc_id[0] && held_l());
+    if (reset)
+        rubi_log("L + R held at start: boot.txt was reset");
+    decision = rubi_start_decide(0, g_rubi.disc_id[0] != 0, rubi_start_l_held(buttons));
     if (decision != RUBI_START_RUN)
-        return inert(rubi_start_reason(decision, rubi_boot_sticky()));
+        return inert(rubi_start_reason(decision, 0));
     rubi_mem_init();
     rubi_probe_log("start");
     th = rubi_thread_create(RUBI_ITEM_RESIDENT_STACK, "RubiMain", rubi_main, RUBI_MAIN_PRIO, RUBI_STACK_RESIDENT);

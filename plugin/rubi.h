@@ -46,6 +46,7 @@ int rubi_boot_init(void);          /* reads, decides, writes stage 1; returns 1 
 void rubi_boot_mark(int stage);    /* records a later stage (Rubi's numbering) and writes it */
 void rubi_boot_inert(void);        /* this start unloads itself on purpose: complete */
 int rubi_boot_sticky(void);        /* a safe start that stays safe until the record is reset (failures >= 2) */
+void rubi_boot_reset(void);        /* L + R at start: a fresh record, written at once */
 
 /* probe.c: the partitions' free sizes into the log (core/probe.c's rules: no free-size call for a missing partition). */
 int rubi_probe_detect_ppsspp(int args);

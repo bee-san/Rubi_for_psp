@@ -19,6 +19,12 @@ int main(void)
                 else
                     CHECK(r == RUBI_START_RUN);
             }
+    /* L + R resets and wins over L; L alone skips Rubi */
+    CHECK(rubi_start_wants_reset(RUBI_START_BTN_L | RUBI_START_BTN_R) && !rubi_start_l_held(RUBI_START_BTN_L | RUBI_START_BTN_R));
+    CHECK(!rubi_start_wants_reset(RUBI_START_BTN_L) && rubi_start_l_held(RUBI_START_BTN_L));
+    CHECK(!rubi_start_wants_reset(RUBI_START_BTN_R) && !rubi_start_l_held(RUBI_START_BTN_R));
+    CHECK(!rubi_start_wants_reset(0) && !rubi_start_l_held(0));
+    CHECK(rubi_start_wants_reset(0xFFFFu));
     CHECK(rubi_start_reason(RUBI_START_RUN, 0)[0] == 0);
     CHECK(strstr(rubi_start_reason(RUBI_START_INERT_SAFE, 1), "until boot.txt is reset") != NULL);
     CHECK(strstr(rubi_start_reason(RUBI_START_INERT_SAFE, 0), "did not complete") != NULL);

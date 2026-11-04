@@ -1,5 +1,5 @@
 /* The boot decision as the resident module uses it (plugin/boot.c): Rubi for Vita's vjo_boot_decide with the PSP's
- * stages in Rubi's numbering (1 started, 2 hooks, 3 RubiMain runs, 4 ok) and inert for a start that unloads itself. */
+ * stages in Rubi's numbering (1 started, 2 hooks, 4 ok; 3 is not used) and inert for a start that unloads itself. */
 #include <string.h>
 #include "check.h"
 #include "boot_guard.h"

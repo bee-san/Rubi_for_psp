@@ -7,6 +7,11 @@ enum {
     RUBI_START_INERT_NO_DISC, /* no disc ID (homebrew, the CFW's menu) */
     RUBI_START_INERT_L_HELD,  /* L held at start */
 };
+/* The buttons held at start (bits as PSP_CTRL_*): L + R held resets boot.txt (design §7, §12), and wins over L. */
+#define RUBI_START_BTN_L 0x000100u /* PSP_CTRL_LTRIGGER */
+#define RUBI_START_BTN_R 0x000200u /* PSP_CTRL_RTRIGGER */
+int rubi_start_wants_reset(unsigned buttons);
+int rubi_start_l_held(unsigned buttons); /* L without R */
 /* safe: the boot guard chose a safe start; have_disc: a disc ID was read; l_held: L (and not R) is held. */
 int rubi_start_decide(int safe, int have_disc, int l_held);
 /* The log line's reason for an inert start ("" for RUBI_START_RUN). sticky: failures >= 2 (safe until reset). */

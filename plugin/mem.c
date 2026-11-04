@@ -33,7 +33,9 @@ static void give(int item, uint32_t bytes)
 
 void rubi_mem_init(void)
 {
-    uint32_t pages = ((uint32_t)(_end - __executable_start) + RUBI_PAGE - 1u) & ~(RUBI_PAGE - 1u);
+    /* text + data + bss rounded to 256 B, as the firmware rounds the block; the checker also counts the PRX file's size
+     * (the load peak), which the module cannot see at run time, so the two figures can differ by the file's excess. */
+    uint32_t pages = rubi_alloc_rounded((uint32_t)(_end - __executable_start));
     rubi_ledger_init(&g_rubi.ledger, items, RUBI_RESIDENT_ITEMS);
     rubi_ledger_set_limit(&g_rubi.ledger, RUBI_POOL_KERNEL, RUBI_LIMIT_KERNEL);
     rubi_ledger_set_limit(&g_rubi.ledger, RUBI_POOL_GAME, RUBI_LIMIT_GAME);

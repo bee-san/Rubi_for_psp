@@ -1,9 +1,19 @@
 #include "../include/rubi_start.h"
 
+int rubi_start_wants_reset(unsigned buttons)
+{
+    return (buttons & RUBI_START_BTN_L) && (buttons & RUBI_START_BTN_R);
+}
+
+int rubi_start_l_held(unsigned buttons)
+{
+    return (buttons & RUBI_START_BTN_L) && !(buttons & RUBI_START_BTN_R);
+}
+
 int rubi_start_decide(int safe, int have_disc, int l_held)
 {
     if (safe)
-        return RUBI_START_INERT_SAFE; /* first: a safe start reads nothing more */
+        return RUBI_START_INERT_SAFE; /* first: module_start decides a safe start before any further read */
     if (!have_disc)
         return RUBI_START_INERT_NO_DISC;
     if (l_held)

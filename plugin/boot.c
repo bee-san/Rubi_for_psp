@@ -1,5 +1,5 @@
 /* The boot record: Rubi for Vita's vjoboot1 line and decision (third_party/Rubi_for_vita core/boot_guard.c), with
- * the PSP's stages in Rubi's numbering: 1 started, 2 hooks installed, 3 RubiMain runs, 4 ok (design §12). */
+ * the PSP's stages in Rubi's numbering: 1 started, 2 hooks installed, 4 ok (design §12; 3 is not used). */
 #include <pspkernel.h>
 #include <string.h>
 #include "rubi.h"
@@ -37,6 +37,13 @@ void rubi_boot_mark(int stage)
 {
     if (vjo_boot_mark(&rec, stage))
         write_record();
+}
+
+/* L + R held at start: a fresh record, as after an install (Rubi's decision with no previous record). */
+void rubi_boot_reset(void)
+{
+    vjo_boot_decide(NULL, RUBI_BOOT_API, &rec);
+    write_record();
 }
 
 int rubi_boot_sticky(void) { return rec.mode == VJO_BOOT_SAFE && rec.failures >= VJO_BOOT_STICKY_FAILURES; }

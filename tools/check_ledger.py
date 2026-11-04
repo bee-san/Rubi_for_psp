@@ -7,8 +7,12 @@ Fails when:
   - a RUBI_CHECK_* value is negative;
   - a source file compiled into a module calls an allocator, a pool creator, a thread creator or a module loader
     outside the wrappers (a text scan, for line numbers);
-  - an object linked into a module references such a function and is not a wrapper (--objects: what the linker sees,
-    so split lines, macros, other directories and the submodules' code are all covered);
+  - an object linked into a module references such a function and is not a wrapper (--objects: every object of the
+    module's directory, so split lines, macros and the submodules' code compiled through it are covered; --map: every
+    object and archive member the link map says the linker used, from any directory or library);
+  - an archive member other than an import stub or modinfo.o is linked in (its stack frames are in no .su file);
+  - a wrapper's item table (plugin/mem.c, ui/mem.c) names a budget that is not exactly one RUBI_BUDGET_<P>_* row of
+    the item's pool, or two items share a row (the pool's derived worst case would miss one);
   - a built module's load peak (the larger of its PRX file and its text + data + bss, rounded to 256 B) exceeds its
     declared size.
 Prints the table either way.
@@ -20,16 +24,23 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ["plugin", "ui", "core", "compat"]  # every directory of ours compiled into a module
+SOURCES = ["plugin", "ui", "core", "compat", "include"]  # every directory of ours compiled into a module
 WRAPPERS = {"plugin/mem.c", "ui/mem.c"}
 WRAPPER_OBJECTS = {"mem.o"}
 # Functions that take memory from a partition, create a pool or a thread, or load a module (pspsdk's names).
 ALLOC_NAME = (r"sceKernel(Alloc\w*|Allocate\w*|Create(Thread|Fpl|Vpl|Heap|MsgPipe|Mbx)\w*|LoadModule\w*|"
-              r"ExtendThreadStack|ExtendKernelStack)|kuKernelLoadModule\w*|sctrl\w*LoadModule\w*|"
-              r"_?malloc(_r)?|calloc|realloc|memalign|_sbrk(_r)?")
+              r"StartModule\w*|ExtendThreadStack|ExtendKernelStack)|kuKernelLoadModule\w*|sctrl\w*LoadModule\w*|"
+              r"pspSdkLoadStartModule\w*|_?malloc(_r)?|calloc|realloc|memalign|_sbrk(_r)?")
+# Libraries whose members may be linked without a stack check: import stubs (a jump to a syscall, no frame) and the
+# module info object.
+STUB_LIBRARY = re.compile(r"^lib(pspkernel|psp\w+_driver|psp\w+_kernel(_\d+)?|pspmodinfo)\.a$")
+POOL_PREFIX = {"RUBI_POOL_KERNEL": ("K",), "RUBI_POOL_GAME": ("G",), "RUBI_POOL_EXTRA": ("XB", "XO", "XR")}
+ITEM_RE = re.compile(r'\{\s*"([^"]*)"\s*,\s*(RUBI_POOL_[A-Z]+)\s*,\s*([^}]*?)\s*\}')
+WRAPPER_TABLES = ["plugin/mem.c", "ui/mem.c"]
 CALL_RE = re.compile(r"(?<![A-Za-z0-9_])(" + ALLOC_NAME + r")\b")
 SYMBOL_RE = re.compile(r"^(" + ALLOC_NAME + r")$")
 POOLS = {"KERNEL": ["K"], "GAME": ["G"], "EXTRA": None}
@@ -108,6 +119,54 @@ def scan_objects(nm: str, directory: Path) -> list:
     return hits
 
 
+def scan_map(nm: str, ar: str, mapfile: Path) -> tuple:
+    """(errors, objects, members) for everything the link map says the linker used."""
+    text = mapfile.read_text()
+    base = mapfile.parent
+    objects = [base / m for m in re.findall(r"^LOAD (\S+\.o)$", text, re.M)]
+    members = sorted(set(re.findall(r"^(\S+\.a)\((\S+\.o)\)$", text, re.M)))
+    errors = []
+    for o in objects:
+        if not o.exists():
+            errors.append(f"{o}: in the link map but not on disk (check the map right after the build)")
+            continue
+        out = subprocess.run([nm, "-u", str(o)], check=True, capture_output=True, text=True).stdout.split()
+        found = sorted({s for s in out if SYMBOL_RE.match(s)})
+        if found and o.name not in WRAPPER_OBJECTS:
+            errors.append(f"{o}: references {', '.join(found)} outside the wrappers")
+    with tempfile.TemporaryDirectory() as t:
+        for lib, member in members:
+            libname = Path(lib).name
+            if not STUB_LIBRARY.match(libname):
+                errors.append(f"{libname}({member}): an archive member that is not an import stub or modinfo.o "
+                              "(its stack frames are in no .su file and its calls are unchecked)")
+            subprocess.run([ar, "x", lib, member], cwd=t, check=True)
+            out = subprocess.run([nm, "-u", str(Path(t) / member)], check=True, capture_output=True, text=True).stdout
+            found = sorted({s for s in out.split() if SYMBOL_RE.match(s)})
+            if found:
+                errors.append(f"{libname}({member}): references {', '.join(found)}")
+    return errors, len(objects), len(members)
+
+
+def check_items(root: Path, v: dict) -> tuple:
+    """Each wrapper item names exactly one RUBI_BUDGET_<P>_* row of its pool, and no row backs two items."""
+    errors, used = [], {}
+    for rel in WRAPPER_TABLES:
+        p = root / rel
+        if not p.exists():
+            continue
+        for m in ITEM_RE.finditer(p.read_text("utf-8", "replace")):
+            name, pool, budget = m.groups()
+            ok = re.fullmatch(r"RUBI_BUDGET_([A-Z]+)_[A-Z0-9_]+", budget)
+            if not ok or ok.group(1) not in POOL_PREFIX.get(pool, ()) or budget not in v:
+                errors.append(f"{rel}: item {name!r} ({pool}) has budget {budget!r}, not one RUBI_BUDGET_"
+                              f"{'/'.join(POOL_PREFIX.get(pool, ('?',)))}_* row of the budget header")
+            elif budget in used:
+                errors.append(f"{rel}: items {used[budget]!r} and {name!r} share the row {budget}")
+            used.setdefault(budget, name)
+    return errors, len(used)
+
+
 def module_bytes(nm: str, elf: Path) -> int:
     """A module's load peak: the larger of its PRX file and its text + data + bss (`_end`), rounded up to 256 B, as
     the module manager allocates it [cited: uOFW modulemgr.c:571, :1072; partition.c:562]."""
@@ -130,7 +189,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", action="append", default=[], help="NAME=ELF, NAME in " + ", ".join(MODULES))
     ap.add_argument("--objects", action="append", default=[], help="NAME=DIR: the objects linked into module NAME")
+    ap.add_argument("--map", action="append", default=[], help="NAME=MAPFILE: the module's link map (-Wl,-Map)")
     ap.add_argument("--nm", default=shutil.which("psp-nm") or "psp-nm")
+    ap.add_argument("--ar", default=shutil.which("psp-ar") or "psp-ar")
     ap.add_argument("--root", type=Path, default=ROOT, help="the source tree (tests use a fixture)")
     args = ap.parse_args()
     v = parse_budget(args.root / "include" / "rubi_ledger_budget.h")
@@ -156,6 +217,16 @@ def main() -> int:
     for rel, n, call, ok in sites:
         if not ok:
             errors.append(f"{rel}:{n}: {call} outside the ledger's wrappers ({', '.join(sorted(WRAPPERS))})")
+
+    item_errors, rows = check_items(args.root, v)
+    print(f"  wrapper item tables: {rows} rows named")
+    errors += item_errors
+
+    for spec in args.map:
+        name, _, m = spec.partition("=")
+        map_errors, n_obj, n_mem = scan_map(args.nm, args.ar, Path(m))
+        print(f"  {name}: {n_obj} objects and {n_mem} archive members in {m}")
+        errors += map_errors
 
     for spec in args.objects:
         name, _, d = spec.partition("=")
