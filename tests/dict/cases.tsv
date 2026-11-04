@@ -1,5 +1,5 @@
 # The dictionary's cases (ui/dict_selftest.h has the format): run by host/tests/test_dict.c on the host and by the
-# self-test module (ui/dicttest) in PPSSPP (tests/ppsspp/run.py test_dict_lookups), against the test dictionaries
+# self-test module (ui/dicttest) in PPSSPP (tests/ppsspp/dict.py), against the test dictionaries
 # tools/make_dict_fixture.py builds. The expected columns are the results of Rubi for Vita's own code (its lookups,
 # its rules, its reads), checked by hand where they say something about the PSP: the same on the host and the PSP.
 # Fields are tab-separated; "\n" in a text is a line break.

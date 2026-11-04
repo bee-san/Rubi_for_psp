@@ -90,7 +90,9 @@ int rubi_readings_done(const RubiReadings *r);
 /* Computes the first pending range of text (the text r was planned for, NUL-terminated) with Rubi's
  * vjo_sentence_rubies on d's dictionaries, in scratch (scratch_size bytes, 8-byte aligned; VJO_READINGS_SCRATCH at
  * most). stopped (may be NULL) is asked before each lookup: nonzero stops the range (VJO_E_CANCELLED), which stays
- * pending. Returns out->rc. */
+ * pending. The overlay's callback is where RubiUi sleeps 1 ms between the readings' lookups (design §4: the game's
+ * audio and streaming threads keep running), ticks the watchdog's heartbeat, and returns nonzero when a cursor move
+ * or Enter is waiting. Returns out->rc. */
 int rubi_readings_step(RubiReadings *r, RubiDict *d, const char *text, void *scratch, size_t scratch_size,
                        int (*stopped)(void *ud), void *ud, RubiReadingsStep *out);
 

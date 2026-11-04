@@ -208,8 +208,11 @@ chains and objects. When the UI module exists, its self-test path calls `rubi_di
   `$(RUBI_DICT_INCDIR)` to `INCDIR` (it puts `compat/` first). `compat/libc_psp.c` comes with it.
 - Memory: the block from the `RUBI_BUDGET_XB_DICT_ARENA` item at open, the scratch from `RUBI_BUDGET_XR_READINGS` while
   readings run, the body (9,730 B) in the text memory, a `RubiReadings` of `RUBI_READINGS_KEEP` for the page.
-- Threads: one lookup at a time, on RubiUi. Tick the heartbeat around each lookup and each readings step (a lookup made
-  at most 40 reads here; a step's range at most about 100 lookups), and from the `stopped` callback.
+- Threads: one lookup at a time, on RubiUi. Tick the heartbeat around each lookup (a lookup made at most 40 reads
+  here). The readings' `stopped` callback, asked before each of Rubi's lookups, is where RubiUi sleeps 1 ms (design
+  §4: the game's audio and streaming threads keep running), ticks the heartbeat, and returns nonzero when a cursor
+  move or Enter is waiting (a range made at most about 100 lookups here).
+- `RubiDict` must not move while it is open: Rubi's session holds pointers to its file slots.
 - Close: `rubi_dict_close` before the UI module frees the block, so no file stays open while the game runs.
 - Log: `rubi_dict_log_line` and `rubi_readings_log_line` give one `log.txt` line each.
 

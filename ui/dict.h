@@ -65,7 +65,8 @@ int rubi_dict_set_dir(VjoConfig *cfg, const char *data_dir);
 
 /* Prepares d on block (RUBI_DICT_BLOCK bytes, 8-byte aligned) for cfg, which must stay valid until rubi_dict_close.
  * Opens no file: the first lookup opens the dictionaries (Rubi's session keeps them open until the close). VJO_OK,
- * or VJO_E_OOM for a block that is too small or misaligned. */
+ * or VJO_E_OOM for a block that is too small or misaligned. d must not move until the close: Rubi's session holds
+ * pointers to its file slots. */
 int rubi_dict_open(RubiDict *d, void *block, size_t size, const VjoConfig *cfg);
 
 /* How many of the configured files cannot be opened (0: all there; -1: local_dictionaries is invalid), with the first
