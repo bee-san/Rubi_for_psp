@@ -64,6 +64,10 @@ HOOK_FRAME_MAX = 256  # design §14: a hook runs on the game thread's kernel sta
 # targets here when you add one. Two targets are not functions: "firmware" is a call into the firmware
 # (FIRMWARE_ALLOWANCE), and "host" a call from rubi_ui.prx into rubi.prx's RubiHost callbacks (HOST_FRAMES, checked on
 # rubi.prx with --host).
+# One list serves every module that links the caller, so each of its targets must exist in each of them: a callback of
+# Rubi's core (the readings' stop callback) is named alike in every module that sets one (stopper). INDIRECT_BY_MODULE
+# adds a --module's own entries, and its list replaces INDIRECT's for the same caller; rubi_ui.prx, the UI libraries'
+# module and the dictionary's module are all checked as ui.
 INDIRECT = {
     "rubi_probe": ["query", "total_free", "max_free", "line"],
     "rubi_probe_is_ppsspp": ["query"],
@@ -82,10 +86,10 @@ INDIRECT = {
     "vjo_local_session_close": ["io_close"],
     "rubi_dict_lookup": ["io_now_us"],
     "rubi_readings_step": ["io_now_us"],
-    # Rubi's core/sentence_reading.c: the caller's stop callback (VjoReadingStats.stopped: the self-test's stopper; the
-    # UI module adds its own), also in parse in case GCC inlines stopping there; parse's trace callback (never set on
-    # the PSP: no call); and core/sentence_reading.c's and core/furigana.c's tables of the readings that change with
-    # conjugation (kuru, ii, yuku: leaves)
+    # Rubi's core/sentence_reading.c: the caller's stop callback (VjoReadingStats.stopped: stopper, in the self-test
+    # and, named alike, in the UI module: see above), also in parse in case GCC inlines stopping there; parse's trace
+    # callback (never set on the PSP: no call); and core/sentence_reading.c's and core/furigana.c's tables of the
+    # readings that change with conjugation (kuru, ii, yuku: leaves)
     "sentence_reading.c:stopping": ["stopper"],
     "sentence_reading.c:parse": ["stopper"],
     "sentence_reading.c:word_rubies": ["sentence_reading.c:kuru", "sentence_reading.c:ii", "sentence_reading.c:yuku"],
@@ -226,17 +230,18 @@ def worst_chain(fn, graph, stack=()):
         targets = indirect_targets(stack[-1]) if stack else None
         if targets is None:
             raise ValueError("an indirect call not in check_psp.py's INDIRECT: " + " -> ".join(stack))
-        best = (0, False, [])
+        best, firmware = (0, False, []), False
         for target in targets:
             titles = [target] if target in PSEUDO_TARGETS else target_titles(target, graph)
             if not titles:
                 raise ValueError(f"INDIRECT's target {target} is no function of this module (it would count as 0 B): "
                                  + " -> ".join(stack))
-            for t in titles:  # the deepest of the functions it may name
+            for t in titles:  # the deepest of the functions it may name; the firmware if any of them calls it
                 d, fw, p = worst_chain(t, graph, stack)
+                firmware = firmware or fw
                 if d >= best[0]:
-                    best = (d, best[1] or fw, p)
-        return best
+                    best = (d, fw, p)
+        return best[0], firmware, best[2]
     if title in stack:
         limit = recursion_limit(title)
         if limit is None:

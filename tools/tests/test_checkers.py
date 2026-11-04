@@ -177,13 +177,22 @@ def main() -> int:
         expect(any("no function of this module" in e for e in errs), "a missing INDIRECT target fails", str(errs))
         # a target named by its name alone counts as the deepest function of that name; named with its file, only that
         (ci / "w.ci").write_text("graph: { title: \"w.c\"\n" + node("dir/p.c:leaf", 24) + node("dir/q.c:leaf", 200)
+                                 + node("dir/r.c:leaf", 16)  # the deepest neither first nor last
                                  + node("dir/p.c:caller", 8) + node("use_p", 8) + edge("use_p", "dir/p.c:caller")
                                  + edge("dir/p.c:caller", "__indirect_call") + "}\n")
         check_psp.INDIRECT["p.c:caller"] = ["leaf"]
         errs, lines = check_psp.check_entries(["use_p=8192"], [ci], budget)
         expect(not errs and "216 B of ours" in lines[0], "a bare target takes the deepest of its names (8 + 8 + 200)",
                str(errs + lines))
+        (ci / "v.ci").write_text("graph: { title: \"v.c\"\n" + edge("dir/r.c:leaf", "sceIoRead") + "}\n")
+        errs, lines = check_psp.check_entries(["use_p=8192"], [ci], budget)
+        expect(not errs and "216 B of ours + 2048 B for the firmware" in lines[0],
+               "a shallower function of that name that calls the firmware still adds the allowance", str(errs + lines))
+        (ci / "v.ci").unlink()
         check_psp.INDIRECT["p.c:caller"] = ["p.c:leaf"]
+        expect(not check_psp.named("dir/xp.c:leaf", "p.c:leaf"), "xp.c:leaf is not the target p.c:leaf")
+        expect(check_psp.named("dir/p.c:leaf.isra.0", "p.c:leaf") and check_psp.named("dir/p.c:leaf.isra.0", "leaf"),
+               "a clone of p.c:leaf is the target p.c:leaf and leaf")
         errs, lines = check_psp.check_entries(["use_p=8192"], [ci], budget)
         expect(not errs and "40 B of ours" in lines[0], "a target named with its file is that file's (8 + 8 + 24)",
                str(errs + lines))

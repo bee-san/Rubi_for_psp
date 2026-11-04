@@ -52,9 +52,9 @@ PPSSPP 1.20.4's `snprintf` truncates at the size and returns the whole length [c
 - with a size of 0 it writes the whole result: its check is `limit != 0 && …` (`:867`);
 - it ignores `%s`'s width and precision: it appends the whole string (`:769-794`);
 - it has no `*`: its switch has no case for it (`:762-860`);
-- it returns 0 where C99 returns the length when the destination cannot hold the result (`:875-878`; C99's
-  `snprintf(NULL, 0, …)`, used to measure, is one such case), and when the format or a `%s` argument is not a valid
-  string (`:726-729`, `:790-793`).
+- it returns 0 where C99 returns the length when the destination is not valid memory for the result (`:875-878`;
+  C99's `snprintf(NULL, 0, …)`, used to measure, is one such case), and when the format or a `%s` argument is not a
+  valid string (`:726-729`, `:790-793`).
 
 PPSSPP 1.20.4's SysclibForKernel also differs elsewhere (same file):
 
@@ -64,10 +64,10 @@ PPSSPP 1.20.4's SysclibForKernel also differs elsewhere (same file):
 - `strchr` and `strrchr` search for the string itself, from the character's value as an offset (`:971-993`).
 
 `compat/libc_psp.c` defines those seven with the C library's meaning (C99 for the two printfs), so the emulator runs what
-the PSP runs; `host/tests/test_compat_libc.c` compares each with the host's C library. The other functions Rubi calls
-(`memcpy`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strstr`, `strcpy`) are the kernel's, which PPSSPP emulates as the C
-library does [cited: same file, `:669-722`, `:901-922`]. (The resident module calls the kernel's `memset` too; nothing
-there uses its return value today.)
+the PSP runs; `host/tests/test_compat_libc.c` compares each with the host's C library. The other functions the
+dictionary module imports (`memcpy`, `memcmp`, `strlen`, `strcmp`, `strstr`, `strcpy` [measured: `psp-nm -u` of its
+objects]) are the kernel's, which PPSSPP emulates as the C library does [cited: same file, `:669-722`, `:901-922`].
+(The resident module calls the kernel's `memset` too; nothing there uses its return value today.)
 
 ## The API (`ui/dict.h`)
 
@@ -193,14 +193,14 @@ the same files); times are the host's]:
 | the same lines wrapped every 29 characters, as a text box's rows | 0 of 3,000 differ |
 | pages of three wrapped lines (1,000 pages, 89 characters each on average) | 0 of 1,000 differ; 6.47 ranges, 51.2 lookups and 275.1 file reads a page; readings scratch peak 93,712 B of 196,608; at most 862 B of a page's store |
 
-**In PPSSPP** [measured: PPSSPPHeadless 1.20.4, `tests/ppsspp/dict.py --bench`, 2026-11-04; **emulator figures**: its
-`sceIoRead` takes 1 µs per 100 bytes and at least 100 µs [cited: PPSSPP `Core/HLE/sceIo.cpp:1044-1057`], so its times
-say nothing about a Memory Stick]:
+**In PPSSPP** [measured: PPSSPPHeadless 1.20.4, `tests/ppsspp/dict.py --dicts … --cases …` (the command below),
+2026-11-04; **emulator figures**: its `sceIoRead` takes 1 µs per 100 bytes and at least 100 µs [cited: PPSSPP
+`Core/HLE/sceIo.cpp:1044-1057`], so its times say nothing about a Memory Stick]:
 
 | What | Result |
 |---|---|
 | the test dictionaries, the gate's cases | 20 lookups and 7 readings cases as on the host, read counts included; arena peak 39,360 B; readings scratch peak 92,808 B |
-| Rubi's 56 lookup cases, both real dictionaries | reads median 10, mean 12.1, max 40 (as on the host); time a lookup median 2.0 ms, mean 2.65 ms, max 22.2 ms (the first, which opens both files); arena peak 38,680 B of the 58,752 B arena |
+| Rubi's 56 lookup cases, both real dictionaries | reads median 10, mean 12.1, max 40 (as on the host); time a lookup median 2.0 ms, mean 2.65 ms, max 22.3 ms (the first, which opens both files); arena peak 38,680 B of the 58,752 B arena |
 | 20 pages of three wrapped test lines | 6.3 ranges, 47.2 lookups (12-107) and 250.8 file reads (70-579) a page; time a page median 56 ms, mean 66 ms, max 171 ms; 1.4 ms a readings lookup; scratch peak 92,936 B |
 
 **On a PSP** nothing is measured. The design's estimate of 1-3 ms a random 4 KiB Memory Stick read [estimate, design
@@ -219,7 +219,7 @@ python3 tests/ppsspp/dict.py --ppsspp $PPSSPP --prx build/psp/selftest/rubi.prx 
     --dicttest build/psp/dicttest/rubi_dicttest.prx --dicts $D/dict --cases /tmp/cases.tsv --timeout 120
 ```
 
-The PPSSPP bench takes 2.3 s, and its largest process peaks at 49 MB [measured: wall clock, and `getrusage`'s
+The PPSSPP bench takes 2.3 s, and its largest process peaks at 49 MiB [measured: wall clock, and `getrusage`'s
 `ru_maxrss` of its children, host, 2026-11-04], now that
 RubiMain no longer spins under PPSSPP (#8). Before #8, PPSSPP printed an error line on every `sceKernelSleepThread`
 (it lacks the call), and `tests/ppsspp/run.py` keeps PPSSPP's output in memory, so a long `--timeout` ran out of memory
