@@ -675,6 +675,20 @@ static void test_faults(void)
             CHECK(rubi_dict_lookup(&d, text, 5, 0, &l) == VJO_E_PARSE);
             n = rubi_dict_log_line(&d, &l, line, sizeof(line));
             CHECK(n > 0 && strstr(line, "not open"));
+            CHECK(rubi_dict_missing(&d, name, sizeof(name)) == -1 && !rubi_dict_entries(&d) && !rubi_dict_platform(&d));
+            body.len = 0;
+            body.n_spans = 0;
+            rubi_dict_body(&d, &body, &st);
+            CHECK(body.len == 0);
+            {
+                /* the readings on a closed dictionary: refused, nothing read */
+                static uint64_t store[8192 / 8];
+                RubiReadings *r = (RubiReadings *)store;
+                RubiReadingsStep step;
+                CHECK(rubi_readings_plan(r, sizeof(store), text, strlen(text), 0) == 0);
+                CHECK(rubi_readings_step(r, &d, text, scratch, sizeof(scratch), NULL, NULL, &step) == VJO_E_PARSE);
+                CHECK(!rubi_readings_done(r) && fake_sceio.open_now == 0);
+            }
             /* a line cut at its buffer: the bytes written */
             CHECK(rubi_dict_log_line(&d, &l, line, 8) == 7 && strlen(line) == 7);
             CHECK(rubi_dict_log_line(&d, &l, line, 0) == 0);

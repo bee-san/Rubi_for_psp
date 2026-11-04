@@ -167,6 +167,26 @@ def main() -> int:
         errs, _ = check_psp.check_entries(["use_b=8192"], [ci], budget)
         expect(any("indirect call" in e for e in errs), "another file's function of that name is not listed",
                str(errs))
+        # the file part matches a whole file name (xa.c is not a.c), and a GCC clone is its function
+        expect(check_psp.indirect_targets("dir/xa.c:helper") is None, "xa.c:helper is not a.c:helper")
+        expect(check_psp.indirect_targets("dir/a.c:helper.isra.0") == ["dir/a.c:target"],
+               "a.c:helper.isra.0 is a.c:helper")
+        # a listed target the module has no function of fails (it would count as 0 B)
+        check_psp.INDIRECT["a.c:helper"] = ["nowhere"]
+        errs, _ = check_psp.check_entries(["use_a=8192"], [ci], budget)
+        expect(any("no function of this module" in e for e in errs), "a missing INDIRECT target fails", str(errs))
+        # a target named by its name alone counts as the deepest function of that name; named with its file, only that
+        (ci / "w.ci").write_text("graph: { title: \"w.c\"\n" + node("dir/p.c:leaf", 24) + node("dir/q.c:leaf", 200)
+                                 + node("dir/p.c:caller", 8) + node("use_p", 8) + edge("use_p", "dir/p.c:caller")
+                                 + edge("dir/p.c:caller", "__indirect_call") + "}\n")
+        check_psp.INDIRECT["p.c:caller"] = ["leaf"]
+        errs, lines = check_psp.check_entries(["use_p=8192"], [ci], budget)
+        expect(not errs and "216 B of ours" in lines[0], "a bare target takes the deepest of its names (8 + 8 + 200)",
+               str(errs + lines))
+        check_psp.INDIRECT["p.c:caller"] = ["p.c:leaf"]
+        errs, lines = check_psp.check_entries(["use_p=8192"], [ci], budget)
+        expect(not errs and "40 B of ours" in lines[0], "a target named with its file is that file's (8 + 8 + 24)",
+               str(errs + lines))
     finally:
         check_psp.INDIRECT.clear()
         check_psp.INDIRECT.update(saved)

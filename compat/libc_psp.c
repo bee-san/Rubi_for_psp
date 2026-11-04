@@ -15,8 +15,10 @@
  * maps vjo_snprintf and vjo_vsnprintf to the C library's on every platform but the Vita, and the PSP's kernel modules
  * link no C library (USE_KERNEL_LIBS): the kernel's SysclibForKernel exports an snprintf but no vsnprintf, and the
  * firmware's snprintf is not documented. PPSSPP 1.20.4's truncates at the size and returns the whole length
- * [cited: same, :864-869], but writes the whole result when the size is 0 (its check is `limit != 0 && ...`), ignores
- * %s's width and precision (it appends the whole string, :769-794) and has no `*` (no case for it). This one has
+ * [cited: same, :864-869], but writes the whole result when the size is 0 (its check is `limit != 0 && ...`, :867),
+ * ignores %s's width and precision (it appends the whole string, :769-794), has no `*` (its switch has no case for it,
+ * :762-860), and returns 0 when the destination cannot hold the result (:875-878) or a string is not valid
+ * (:726-729, :790-793). This one has
  * C99's semantics (the return value is the length the whole output needs; at most size - 1 bytes and a NUL are
  * written), so the core's truncation checks (local_dict.c open_file: n >= sizeof(path)) mean the same as on the host,
  * where the C library's are used and host/tests/test_compat_libc.c compares this one with them.

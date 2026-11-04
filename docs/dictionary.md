@@ -47,22 +47,27 @@ code the PSP runs.
 The kernel modules link no C library (`USE_KERNEL_LIBS`). Rubi's `core/port.h` calls `snprintf` and `vsnprintf`. The
 kernel's SysclibForKernel has an `snprintf` but no `vsnprintf`, and the firmware's `snprintf` is not documented.
 PPSSPP 1.20.4's `snprintf` truncates at the size and returns the whole length [cited: PPSSPP 1.20.4
-`Core/HLE/sceKernelInterrupt.cpp:864-869`]. Where it differs from C99:
+`Core/HLE/sceKernelInterrupt.cpp:864-869`]. Where it differs from C99 (same file):
 
-- with a size of 0 it writes the whole result (its check is `limit != 0 && …`);
+- with a size of 0 it writes the whole result: its check is `limit != 0 && …` (`:867`);
 - it ignores `%s`'s width and precision: it appends the whole string (`:769-794`);
-- it has no `*` (there is no case for it).
+- it has no `*`: its switch has no case for it (`:762-860`);
+- it returns 0 where C99 returns the length when the destination cannot hold the result (`:875-878`; C99's
+  `snprintf(NULL, 0, …)`, used to measure, is one such case), and when the format or a `%s` argument is not a valid
+  string (`:726-729`, `:790-793`).
 
-PPSSPP 1.20.4's SysclibForKernel also differs elsewhere:
+PPSSPP 1.20.4's SysclibForKernel also differs elsewhere (same file):
 
-- it has no `memchr`;
-- `memset` and `memmove` return 0. GCC uses the return value, so Rubi's `vjo_arena_zalloc` returned NULL under PPSSPP;
-- `strchr` and `strrchr` search for the string itself [cited: same file, `:893-899`, `:924-932`, `:971-993`,
-  `:999-1018`]. `compat/libc_psp.c` defines those seven with the C library's meaning (C99 for the two
-printfs), so the emulator runs what the PSP runs; `host/tests/test_compat_libc.c` compares each with the host's C
-library. The other functions Rubi calls (`memcpy`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strstr`, `strcpy`) are the
-kernel's, which PPSSPP emulates as the C library does [cited: same file, `:669-722`, `:901-922`]. (The resident module
-calls the kernel's `memset` too; nothing there uses its return value today.)
+- it has no `memchr`: it is not in the table (`:999-1018`);
+- `memset` and `memmove` return 0, not their first argument (`:893-899`, `:924-932`). GCC uses the return value, so
+  Rubi's `vjo_arena_zalloc` returned NULL under PPSSPP;
+- `strchr` and `strrchr` search for the string itself, from the character's value as an offset (`:971-993`).
+
+`compat/libc_psp.c` defines those seven with the C library's meaning (C99 for the two printfs), so the emulator runs what
+the PSP runs; `host/tests/test_compat_libc.c` compares each with the host's C library. The other functions Rubi calls
+(`memcpy`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strstr`, `strcpy`) are the kernel's, which PPSSPP emulates as the C
+library does [cited: same file, `:669-722`, `:901-922`]. (The resident module calls the kernel's `memset` too; nothing
+there uses its return value today.)
 
 ## The API (`ui/dict.h`)
 
@@ -148,7 +153,7 @@ finding 7).
 
 | Test | What it shows |
 |---|---|
-| `host/tests/test_dict.c` (ctest `dict`) | The cases of `tests/dict/cases.tsv` through the self-test routine: each lookup's span, entry and file reads, each page's readings, as expected (deinflected forms: polite, potential/passive + negative + past, -te + -toku + volitional, -te + progressive + past; the longest match; a joined line break; a stacked name; `names_first`; a miss; punctuation; a clipped long entry). The same lookups through Rubi for Vita's own host platform (`host/platform_posix.c`, `pread`): the same entries, the same styled bodies, the same reads (file, offset, size) in the same order. Damaged files: 1,998 variants (truncated at 18 places, each of the first 256 bytes with two patterns, a byte every 61 bytes, the names file too): every lookup ends with a result or Rubi's error, never a crash under ASan/UBSan, and nothing stays open. Failing reads (each of a lookup's reads in turn), a failing seek, short reads, a missing file, one descriptor only, an invalid `local_dictionaries`, text over 4,095 bytes, a cursor inside a character; every call on a dictionary that failed to open or was closed, the log line included. With `config.ini`'s four warnings at their longest and the long entry: the warnings stay whole and the definition is clipped with Rubi's mark. |
+| `host/tests/test_dict.c` (ctest `dict`) | The cases of `tests/dict/cases.tsv` through the self-test routine: each lookup's span, entry and file reads, each page's readings, as expected (deinflected forms: polite, potential/passive + negative + past, -te + -toku + volitional, -te + progressive + past; the longest match; a joined line break; a stacked name; `names_first`; a miss; punctuation; a clipped long entry). The same lookups through Rubi for Vita's own host platform (`host/platform_posix.c`, `pread`): the same entries, the same styled bodies, the same reads (file, offset, size) in the same order. Damaged files: 1,998 variants (truncated at 18 places, each of the first 256 bytes with two patterns, a byte every 61 bytes, the names file too): every lookup ends with a result or Rubi's error, never a crash under ASan/UBSan, and nothing stays open. Failing reads (each of a lookup's reads in turn), a failing seek, short reads, a missing file, one descriptor only, an invalid `local_dictionaries`, text over 4,095 bytes, a cursor inside a character; every call on a dictionary that failed to open and on one that was closed (the lookup, the log line, the body, `rubi_dict_missing`, `rubi_dict_entries`, `rubi_dict_platform`; on the closed one a readings step too). With `config.ini`'s four warnings at their longest and the long entry: the warnings stay whole and the definition is clipped with Rubi's mark. |
 | `host/tests/test_readings.c` (ctest `readings`) | Where the ranges end, a cut `joins_kept` refuses included; ranges' readings = the whole text's, on every readings case; a range stopped at its k-th lookup, for every k, gives the same readings once computed again; the store's bounds on heap blocks of exactly their size (a range too large for the pool, a copy into a store that drops the last ranges, then into a big one where they are computed again); misuse (another text, too little scratch). |
 | `host/tests/test_compat_libc.c` (ctest `compat_libc`) | `compat/libc_psp.c` against the C library. |
 | `tests/ppsspp/dict.py` (the gate's ppsspp lane) | PPSSPPHeadless boots fakevn with the self-test `rubi.prx` and `rubi_dicttest.prx`; the module runs the same cases file on the same test dictionaries with the psp-gcc build, and its results equal the host's, read counts included. |
@@ -214,7 +219,8 @@ python3 tests/ppsspp/dict.py --ppsspp $PPSSPP --prx build/psp/selftest/rubi.prx 
     --dicttest build/psp/dicttest/rubi_dicttest.prx --dicts $D/dict --cases /tmp/cases.tsv --timeout 120
 ```
 
-The PPSSPP bench takes about 2 s and 49 MB at its peak [measured: `getrusage` of its children, 2026-11-04], now that
+The PPSSPP bench takes 2.3 s, and its largest process peaks at 49 MB [measured: wall clock, and `getrusage`'s
+`ru_maxrss` of its children, host, 2026-11-04], now that
 RubiMain no longer spins under PPSSPP (#8). Before #8, PPSSPP printed an error line on every `sceKernelSleepThread`
 (it lacks the call), and `tests/ppsspp/run.py` keeps PPSSPP's output in memory, so a long `--timeout` ran out of memory
 (audit-rubipsp-dict finding 3).
