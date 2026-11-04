@@ -131,7 +131,7 @@ INDIRECT_BY_MODULE = {
         # rubi_ui.prx calls its host (RubiHost, in rubi.prx) through pointers
         **{f: ["host"] for f in ("rubi_ui_thread", "ui_open", "ui_loop", "ui_close", "ui_wait_freeze", "ui_message",
                                  "ui_log", "dump", "draw_pattern", "restore", "ge_idle", "get_frame", "take_buffers",
-                                 "free_buffers", "hang", "rubi_ui_mem_alloc", "rubi_ui_mem_free")},
+                                 "free_buffers", "hang_until_abort", "rubi_ui_mem_alloc", "rubi_ui_mem_free")},
     },
 }
 # The frames of any RubiHost callback's chain in rubi.prx (plugin/overlay.c's h_* functions), the firmware's not
