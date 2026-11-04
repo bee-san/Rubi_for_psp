@@ -15,7 +15,8 @@ General Public License, version 3 only (GPL-3.0-only): [GPL-3.0.txt](GPL-3.0.txt
 
 The EUPL-1.2 lets a work that combines EUPL code with code under a compatible licence be distributed under that
 licence (its Article 5); its Appendix lists the GPL version 3, not "or later", so the combination is GPL-3.0-only.
-Rubi for Vita is © bee-san and licensed under the EUPL ([EUPL-1.2.txt](EUPL-1.2.txt) is its `LICENSE` file, unchanged).
+Rubi for Vita's code is licensed under the EUPL-1.2: [EUPL-1.2.txt](EUPL-1.2.txt) is its repository's `LICENSE`
+file, unchanged.
 
 The source of these programs is Rubi for PSP's repository at the commit in `MANIFEST.json`, with its pinned
 submodules (`third_party/Rubi_for_vita`, `third_party/vita-vn-ocr`).

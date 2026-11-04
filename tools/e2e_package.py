@@ -13,10 +13,12 @@ SHA256SUMS, and against what the checkout says the file must be:
   - nothing is missing and nothing else is there; no entry has an absolute or ".." path; every entry has the fixed date
     and mode the packager writes.
 --other ZIP: the other variant's zip, which must differ from this one only in rubi.prx, rubi_probe.prx and config.ini.
+Run it from a checkout of the zip's commit (MANIFEST.json's source_revision): the checkout's files are the reference.
 """
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -32,6 +34,14 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def git_head() -> str:
+    try:
+        return subprocess.run(["git", "-C", str(L.ROOT), "rev-parse", "HEAD"], check=True, capture_output=True,
+                              text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
 
 
 def read_manifest(z: zipfile.ZipFile) -> dict:
@@ -76,6 +86,9 @@ def check_zip(path: Path, args, errors: list) -> dict:
     if variant not in L.VARIANTS or not isinstance(standin, bool):
         errors.append(f"MANIFEST.json: variant {variant!r}, standin {standin!r}")
         return m
+    head = git_head()
+    if head and m.get("source_revision", "").split("+")[0] not in (head, "test"):
+        print(f"note: {path.name} was packaged from {m.get('source_revision')}; this checkout is {head}")
     if m.get("version") != ver:
         errors.append(f"MANIFEST.json: version {m.get('version')!r}, the checkout's plugin/rubi.h says {ver}")
     want_name = L.zip_name(ver, variant, standin)
