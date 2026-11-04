@@ -151,7 +151,7 @@ its file and its text + data + bss, rounded to 256 B [cited: uOFW `modulemgr.c:5
 
 | Item | Budget | Basis |
 |---|---:|---|
-| `rubi.prx` (text + data + bss, with its 8 KiB text ring and 2 KiB log ring) | 49,152 B | the skeleton is 16,384 B [measured: `_end` page-rounded, psp-gcc 15.2 `-Os`]; the full resident module is about 28 KiB of code [estimate] plus the rings |
+| `rubi.prx` (text + data + bss) | 49,152 B | the skeleton is 16,384 B [measured: `_end` page-rounded, psp-gcc 15.2 `-Os`]; the full resident module is about 28 KiB of code [estimate] plus, in its bss: the 8 KiB text ring, the 2 KiB log ring, the last open's text (≤ 4,096 B, §5.7), its line hashes and texts (8 × 16 B + texts inside the 4,096 B), the page's finished readings (≤ 4 KiB; a reading is a 16 B `VjoRuby` plus its kana [cited: Rubi `core/furigana.h:15-19`]; what does not fit is recomputed), the watchdog's note, and `core/psp_config.c`'s line buffer (256 B): about 19 KiB of bss [estimate] |
 | RubiMain stack | 8,192 B | Memory Stick I/O and module loads run on it, and firmware frames are on our stack on a PSP [cited: review F9]; painted on hardware in the debug build |
 | `module_start` thread stack (at start only) | 8,192 B | declared with `module_start_thread_parameter`; the firmware's default is 4 KiB [cited: uOFW `modulemgr.c:1716-1725`, `:1470`] |
 | module manager's temporary block per load (during a load only) | 512 B | `SceModmgrLMTmp` [cited: uOFW `modulemgr.c:423`] |
@@ -178,7 +178,7 @@ each item's budget, so a sequencing bug fails an allocation (and degrades) inste
 | base | RubiUi stack | 32,768 B | [estimate]; VOCR used 3,080 B of 4,096 [measured: PPSSPP]; painted on hardware |
 | base | frame backup | 522,240 B | 480 × 272 × 4 [computed] |
 | base | fonts (the chosen Japanese size's file + `rubi_latin.rfnt`) | 327,680 B | [estimate] 16 px glyphs of every character Rubi's CP932 decoder produces (7,724 double-byte cells [cited: Rubi `core/hook_cp932.inc:3`]) and §6.3's extras at 32 B each, about 254 KB; a code-point index of about 32 KB; the 12 px Latin and 8 px reading sets about 8 KB; one Japanese size is read, never all three |
-| base | text and layout (the page in UTF-8, its readings, spans) | 32,768 B | [estimate]; a page is at most 4,095 B, as in Rubi [cited: `docs/local-dictionaries.md`] |
+| base | text and layout (the page in UTF-8, its readings, spans) and the configuration (`config.ini` read whole, capped at 16 KiB, and Rubi's 1,364 B `VjoConfig` [measured: review round 2]) | 32,768 B | [estimate]; a page is at most 4,095 B, as in Rubi [cited: `docs/local-dictionaries.md`]; a larger `config.ini` is refused with a message |
 | base | dictionary lookup arena | 65,536 B | Rubi's one lookup arena, with its session; 53,584 B used at most over 25 Daijirin cases [cited: Rubi `docs/local-dictionaries.md:144`] |
 | OCR job | model `VOCR6.2_S_w8.vocr` | 819,792 B | [measured: file, sha256 864bbd19…] |
 | OCR job | recognizer arena (w8f, tile 4, ≤ 1,024 px) | 118,432 B | [measured: PPSSPP, `fl10_profile.py`] |
@@ -401,7 +401,9 @@ line (`line_source` ocr, with its model). Up past the text's top row reads the l
 `core/history_lines.c` and shows this game's earlier lines (up to 32), as Rubi does; a card from an earlier line has
 that line as its sentence and no screenshot, with Rubi's status `Saved for Anki (an earlier line: no screenshot)`
 [cited: same, 73-81]. The lines survive restarts. Reading statistics can later be counted from them without any write
-during play.
+during play. A hold-△ whole-screen read and a read-a-box-once text are not appended, as in Rubi [cited: Rubi
+`docs/guide.md:289-290`, `304-305`]; an earlier line gets readings over its kanji, computed as for the page and not
+kept.
 
 ## 6. The overlay
 
@@ -444,10 +446,15 @@ at 0x2F, above RubiUi (0x30), and checks every 100 ms: RubiUi ticks a heartbeat 
 announces how long a long step may take (`busy_until`; an OCR line: 10 s at the lowest clock [estimate]; the
 message-only tier's 2 s). When RubiUi's thread is no longer running, or the time passes both `heartbeat + 2 s` and
 `busy_until`, RubiMain first drops RubiUi to 0x77 (`sceKernelChangeThreadPriority`), then sets the abort flag and the
-event flag (the game resumes), then returns to 0x77 itself. A looping RubiUi then takes only idle time; it checks the
+event flag (the game resumes), then goes to 0x76 for the rest of the session: one step above the dropped UI (the
+scheduler switches only to a strictly better priority, so at an equal 0x77 a looping UI would keep it from the CPU
+[cited: PPSSPP `sceKernelThread.cpp:1589-1596`]), and still below every game thread up to 0x75. A looping RubiUi then
+takes only idle time; it checks the
 abort flag before every framebuffer write and between steps, never restores the frame after it (the running game owns
 its buffer again), and exits. The module and its pool are unloaded only after RubiUi has exited; if it never does,
-they stay at 0x77, the overlay is off for the session, L and R pass straight through, and `log.txt` says so. The
+they stay at 0x77, the overlay is off for the session, L and R pass straight through, and the watchdog's log line and
+`note=` are kept in RAM and written with the reboot phase's write (§12): a write at the release could hang behind a UI
+stuck in a Memory Stick call. The
 display hook's 100 ms slices only notice the release. Time comes from `sceKernelGetSystemTimeWide`, and a gap across a
 suspend is ignored.
 
@@ -554,11 +561,14 @@ them are released (§7).
 - **Pause Game on the Go**: as HOME (it is reached through PS), so our extra RAM is free before it runs [inference;
   §17 item 7].
 - **Suspend, then resume**: the close on a suspend writes nothing (the Memory Stick goes down with the suspend);
-  `open=0` is written after the resume.
+  `open=0` is written at the next freeze or in the reboot phase, whichever comes first, so no write happens while the
+  game runs.
 - **ARK-4's exit chords** (L + R + START + DOWN to its launcher, L + R + SELECT + DOWN to the XMB, read in its own
   controller hooks [cited: ARK-4 `core/systemctrl/src/exitgame.c:31-32`, `162-186`]): Rubi's chord does not fire while
   START or SELECT is held, a pending open is cancelled when the exit begins, and the reboot phase writes `open=0` with
   `ok` (§12).
+- **Fixed waits** (the message-only tier's 2 s, the Memory Stick message's 2 s) announce themselves with `busy_until`,
+  so the watchdog never releases the game with a message still drawn.
 - **Memory Stick errors**: a card that cannot be written shows Rubi's status (`Card not saved: cannot write
   …anki_queue (space?)`) and the overlay stays open; a dictionary file error shows Rubi's error in the entry [cited:
   Rubi `docs/anki.md:69`, `docs/local-dictionaries.md:474-475`]. Only a Memory Stick that is gone closes the overlay,
@@ -571,15 +581,21 @@ them are released (§7).
   (`COMBO_DELAY_US`), a tap released inside the window is replayed to the game for at least 34 ms
   (`TRIG_REPLAY_MIN_US`), and the chord fires whenever it becomes complete, in any order [cited: Rubi
   `kernel/input.c:239`, `kernel/triggers.c:4-44`, `kernel/triggers.h:31-54`]. It does not fire while START or SELECT is
-  held (ARK-4's exit chords, §6.6). What a VN player sees: a lone tap of L or R arrives up to 300 ms late; a held R
+  held in addition to the trigger's own buttons (ARK-4's exit chords are L + R + START/SELECT + DOWN, §6.6). Rubi's
+  other values work too (`select`, `start`, `select+l`, `select+r`); a single-button trigger hides that button from
+  the game (Rubi's rule [cited: Rubi `kernel/triggers.h:32`]), so `start` would take the game's pause menu away;
+  `rear_double_tap` is "not used on a PSP". What a VN player sees: a lone tap of L or R arrives up to 300 ms late; a held R
   (skip) starts up to 300 ms late; the chord itself never reaches the game. **In the open overlay**, L + R closes only
   when both are pressed from released within 300 ms (`ui/`, host-tested), so a trigger held to scroll the definition
   and then the other does not close it. When the overlay cannot open in a session (the watchdog closed it, `open=1`
   was found), the chord window is off and L and R pass straight through. The debug build logs each chord's L-to-R gap
   (§17).
 - **Masking.** From the chord to the close, and after the close until every button is released, the resident module
-  hides the game's buttons (mask 0xFFFF) with `sceCtrlSetButtonIntercept(…, IGNORE)`, which covers every user-mode
-  read path and keeps make and break events consistent; RubiUi reads the kernel buffer, which keeps them [cited: uOFW
+  hides the game's buttons (mask 0xFFFF) with `sceCtrlSetButtonIntercept(…, IGNORE)`; the controller hook itself, on
+  the game's threads, restores each bit's mode once every button is released, on every path (close, cancel, release),
+  so the game's input never depends on RubiMain getting the CPU. While the buttons are hidden the hooks also centre the
+  analog nub, as ARK-4's `noanalog` setting does [cited: ARK-4 `core/systemctrl/src/exitgame.c:149-158`]. The intercept
+  covers every user-mode read path and keeps make and break events consistent; RubiUi reads the kernel buffer, which keeps them [cited: uOFW
   `ctrl.c:1129-1160`, `:1881`, `include/ctrl.h:814-823`]. Each bit's previous mode is saved with
   `sceCtrlGetButtonIntercept` and restored (not set to NO_MASK, which would undo another module's intercept and start
   reporting bits above 0xFFFF to the game [cited: uOFW `ctrl.c:1153-1157`]). PPSSPP lacks the intercept [measured:
@@ -686,8 +702,10 @@ keys under a `[psp]` section. The file is split before Rubi's parser sees it: th
 `core/psp_config.c`, the rest to Rubi's `vjo_config_parse` (`core/config.c`, in the UI module), so no PSP key is
 flagged as unknown. After `vjo_config_defaults`, `local_dictionary_dir` and `ocr_model_dir` are set from the data
 directory, and a `ux0:` path in the file (a Vita `config.ini` copied over) is warned about and replaced. Rubi keys that
-mean nothing on a PSP (`vocr_tier`, `ocr_lm`, `subtitle_button`, `toggle_button = rear_double_tap`) get "not used on a
-PSP". Unknown keys and bad values fall back to the default and are listed in red after the entry, as in Rubi [cited:
+mean nothing on a PSP get "not used on a PSP": the list is generated from `core/config.c`'s table at build time, so it
+covers every key the PSP ignores (`vocr_tier`, `ocr_lm`, `subtitle_button`, `font_size_ja`, `font_size_en` among them;
+the PSP's size key is `[psp] font_px_ja`). A host test checks that the resident module's reader and Rubi's parser
+read the same `toggle_button`, `text_source` and `log_file` from the same files (case, spaces, comments, a BOM, CRLF). Unknown keys and bad values fall back to the default and are listed in red after the entry, as in Rubi [cited:
 Rubi `docs/guide.md:722-726`].
 
 The resident module reads only its keys (`toggle_button`, `text_source`, `code_hooks`, `games_off`, `log_level`,
@@ -755,23 +773,29 @@ code for the next working open. The PSP's stages, in Rubi's numbering:
 ARK-4's exit chords, PRO's and ME's own paths) ends in LoadExec, which runs the reboot in its own thread with a 32 KiB
 stack and calls every started kernel module's `module_reboot_phase` with phase 3, then 2, before it suspends the user
 threads [cited: uOFW `src/kd/loadexec/loadexec.c:1012-1033`, `:1489-1506`; `modulemgr/rebootModule.c:128-152`; ARK-4
-`core/systemctrl/src/sctrl.c:46-120`]. `rubi.prx` exports `module_reboot_phase` and, at phase 3, writes `ok` and
-`open=0` in place: one write as the game ends, no module-manager call (the module manager's lock is held there [cited:
-uOFW `rebootModule.c:26`]). No syscall or SystemControl hook is needed for it. PPSSPP runs no reboot phases
+`core/systemctrl/src/sctrl.c:46-120`]. `rubi.prx` exports `module_reboot_phase` and, at phase 3, writes `ok`,
+`open=0` and any note in place: one write as the game ends, no module-manager call (the module manager's lock is held
+there [cited: uOFW `rebootModule.c:26`]). At phase 3 it also stops RubiMain and RubiUi from starting file or module
+calls, and lets an in-flight card or `history.csv` write finish (at most 1 s) before returning: Rubi's threads are
+kernel threads, which the suspend of user threads that follows presumably does not stop [inference], and phases 2
+and 1 shut the drivers down. That PRO's and ME's exits also pass through LoadExec is an inference until §17 item 7
+sees it. No syscall or SystemControl hook is needed for it. PPSSPP runs no reboot phases
 [inference], so its lane takes `ok` from the first close; the logic is host-tested; §17 item 7 checks the write lands.
 
 **Power-offs are not crashes.** Switching the PSP off in a game, a flat battery while suspended, or a game that hangs on
 its own ends a session without `ok`. So that two of those in a row cannot turn Rubi off in every game, a previous
-session that reached stage 2 with `open=0` (Rubi's hooks were in and its overlay closed) keeps `failures` unchanged
-before `vjo_boot_decide`: it costs one safe start, and only crashes before stage 2 or with the overlay open can make
-safe mode sticky. The cost: a hook bug that crashes during play alternates normal and safe starts instead of sticking;
+session that reached stage 2 with `open=0` (Rubi's hooks were in and its overlay closed) has its count adjusted after
+`vjo_boot_decide` (`next.failures = prev.failures`: Rubi's decision gives an incomplete normal start at least 1 [cited:
+Rubi `core/boot_guard.c:42`]): it costs one safe start, and only crashes before stage 2 or with the overlay open can
+make safe mode sticky (host-tested: power-off then power-off; power-off then a crash at start). The cost: a hook bug that crashes during play alternates normal and safe starts instead of sticking;
 the log says so each time. (This trade-off is the owner's to change.) The resident module also writes `ok` from its
 power-event handler when a power-off is requested, if §17 item 7 shows the Memory Stick can still be written then.
 
 The decision, as in Rubi: after a normal start that did not reach `ok`, the next start is **safe**: it installs
 nothing, writes its record complete (`inert = 1`) and returns 1, so it is unloaded at once. After a safe start, the
 next is normal again unless two counted failures came in a row, which keeps every start safe until the record is
-reset: hold L + R while the game starts, or delete `boot.txt` (ARK-4's recovery menu has a file browser). In sticky
+reset: hold L + R while the game starts, or delete `boot.txt` (ARK-4's recovery menu has a file browser). `INSTALL.md` also says: "Quit the game from the HOME
+menu before you turn the PSP off; otherwise the next game starts once without Rubi." In sticky
 safe mode L + R does nothing at all, so `INSTALL.md`'s troubleshooting starts with "L + R does nothing: hold L + R while
 starting the game (this resets Rubi's start record), then see `log.txt` and `boot.txt`", and the first open after a
 reset says the record was reset.
@@ -784,7 +808,8 @@ overlay for that session; text capture stays on, and L and R pass straight throu
 
 **Inert starts**: homebrew (`sceKernelInitApitype()` is 0x141 or 0x152, the test ARK-4 uses for its `homebrew`
 runlevel [cited: ARK-4 `plugin.c:146-153`]; pspsdk's `mksfoex` gives every homebrew a default `DISC_ID`, so the disc ID
-alone does not tell), no disc ID, a PSP-1000 (no P9/P11), a Vita (ARK-4's exec mode; Adrenaline's shared struct), a disc
+alone does not tell; PPSSPP 1.20.4 lacks `sceKernelInitApitype` [cited: review-rubi-psp-ux round 3], so the PPSSPP
+path, detected first, decides by the disc folder and `UMD_DATA.BIN` and fakevn is not taken for homebrew), no disc ID, a PSP-1000 (no P9/P11), a Vita (ARK-4's exec mode; Adrenaline's shared struct), a disc
 ID in `games_off`, `L` held: Rubi installs nothing and logs one line.
 
 **Messages** (ADR-0012). The resident module never draws. The UI module draws every message, with the font files or, when
@@ -799,9 +824,9 @@ and said once at the next open that works:
 | the record was reset (L + R held at start) | first open: `Rubi's start record was reset` |
 | the game did not reach a frame in 0.5 s | nothing now; next open: `Last L + R: the game did not reach a frame within 0.5 s (loading?)` |
 | the watchdog closed the overlay | the overlay is off for the session; next session's first open: `Last time the overlay stopped responding and was closed (log.txt)` |
-| a safe start | no Rubi in that session; next session's first open: `Rubi was off last time: the start before it did not finish (boot.txt). It is on again.` |
+| a safe start | no Rubi in that session; next session's first open: `Rubi was off last time: the game before it did not end through Quit (the PSP was turned off, or the game stopped). It is on again.` |
 | `open=1` found | the overlay is off this session; next session's first open says why |
-| `config.ini` problems | in red in the status line at each open: `config.ini line 7: unknown key "hotkey"` |
+| `config.ini` problems | in red after the entry at each open, in Rubi's wording: `config.ini: unknown setting 'hotkey'` (Rubi numbers only lines without `=` [cited: Rubi `core/config.c:655`, `shell/overlay.cpp:616`, `docs/guide.md:725-726`]; the `[psp]` reader uses the same wording) |
 | a font file missing or damaged | built-in font: `Font file missing: SEPLUGINS/rubi/rubi_ja16.rfnt` |
 | no dictionary | `No dictionary: copy plaintext.vjdict to dict/` (the text still shows) |
 | model missing or wrong | `OCR off: models/VOCR6.2_S_w8.vocr is missing or damaged` |
@@ -944,12 +969,13 @@ The first test request (the memory probe build, then the first usable build) ask
 3. P1's free size around an open and a close (the firmware objects row), and stack use (painted stacks).
 4. The resident module's start, and whether any game notices the 4 KiB `game` block (code hooks on).
 5. Timings against these targets: open to text for a hook title ≤ 1 s; for an OCR title, open to the first line ≤ 2 s
-   and to the whole box at the 90th percentile 2.5-4.4 s [targets; the second is the design's own estimate]; a lookup
+   and to the whole box at the 90th percentile ≤ 4.4 s [targets; the second is the design's own estimate]; a lookup
    per cursor step ≤ 150 ms [target]; a card save ≤ 1 s [target]; OCR per line, scalar and (with its host check) VFPU;
    the clock OCR ran at; whether an ISO game hitches during the UI module's load before the freeze.
 6. Whether the farm profiles' signatures match the owner's copies (the log says per title), and whether their text is
    right; which disc ID a PSN package gives (`PARAM.SFO`, `UMD_DATA.BIN`, `sceKernelGetGameInfo`).
-7. HOME → Quit with the overlay open, ARK-4's exit chords, Pause Game on the Go, a suspend with the overlay open, a
+7. First, whether the power event can still write to the Memory Stick (if it can, a power-off the handler saw counts
+   as complete). Then: HOME → Quit with the overlay open, ARK-4's exit chords, Pause Game on the Go, a suspend with the overlay open, a
    power-off from a game, removing the Memory Stick while open: what happens, and what `boot.txt` says after (does the
    reboot phase's `ok` write land; can the power event still write); whether any game draws with the GE while frozen.
 8. What the game's audio does while the overlay is open (continues, stops, loops), and the L-to-R gap of the chord
@@ -969,6 +995,20 @@ The first test request (the memory probe build, then the first usable build) ask
   `core/inferno`, `common/include`), PPSSPP 1.20.4 (`Core/HLE`, `headless/`).
 - Measurements: `smoke/` (a kernel PRX in PPSSPP), `smoke/memprobe` (partitions), `prof-s/` (the VOCR6.2 Small
   profile), psp-gcc object sizes, the skeleton's PPSSPP tests (PR #2).
+
+## Changes after revision 3 (the reviews' round 3, MINOR and NIT)
+
+| Finding | Where |
+|---|---|
+| mem F25 (after a release) | §6.1 (RubiMain at 0x76; note kept in RAM), §7 (the hook restores the intercept) |
+| mem N16 (resident bss, UI config) | §3.3 |
+| mem N17 (power-off rule) | §12 (an adjustment after the decision) |
+| mem N18 (reboot phase) | §12 |
+| mem N19 (ADR-0002 mirror) | ADR-0002 |
+| mem N20 (fixed waits) | §6.6 |
+| ux 32 (`toggle_button` values) | §7 |
+| ux 33 (power-off message) | §12, §17 item 7 |
+| ux 34 (NITs) | §12, §10, §6.6, §5.8, §3.3, §7, §17, ADR-0003, ADR-0012 |
 
 ## Changes in revision 3
 
