@@ -262,7 +262,7 @@ int rubi_dict_log_line(const RubiDict *d, const RubiDictLookup *l, char *out, si
         vjo_snprintf(dict, sizeof(dict), "%d/%d", file, files);
     else
         vjo_snprintf(dict, sizeof(dict), "?/%d", files);
-    return vjo_snprintf(out, cap,
+    int n = vjo_snprintf(out, cap,
                         "lookup cursor at %u: %d chars, dictionary %s, page %d/%d, %u reads %u B, rc=%d, %u ms; "
                         "\"%s\" -> %s%s%s%s%s%s%s%s; reads %u ms, %u seeks, arena %u/%u B",
                         (unsigned)d->cursor, l->chars, dict, page + 1, vjo_overlay_page_count(o), (unsigned)l->io.reads,
@@ -270,6 +270,8 @@ int rubi_dict_log_line(const RubiDict *d, const RubiDictLookup *l, char *out, si
                         reading[0] ? " (" : "", reading, reading[0] ? ")" : "", source[0] ? " [" : "", source,
                         source[0] ? "]" : "", rank, (unsigned)(l->io.read_us / 1000u), (unsigned)l->io.seeks,
                         (unsigned)l->arena_peak, (unsigned)d->arena.size);
+    /* what was written, not snprintf's whole length */
+    return n < 0 || !cap ? 0 : (size_t)n >= cap ? (int)cap - 1 : n;
 }
 
 void rubi_dict_close(RubiDict *d)

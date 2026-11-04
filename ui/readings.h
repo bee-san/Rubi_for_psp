@@ -104,6 +104,6 @@ int rubi_readings_next(RubiReadingsIter *it, RubiReading *out);
  * whose readings do not fit is pending in the copy. The resident module's 4 KiB (RUBI_READINGS_KEEP). 0, or -1. */
 int rubi_readings_copy(void *dst, size_t cap, const RubiReadings *src);
 
-/* One log.txt line for a step. Returns its length. */
+/* One log.txt line for a step. Returns the bytes written (a long line is cut at cap - 1). */
 int rubi_readings_log_line(const RubiReadings *r, const RubiReadingsStep *s, char *out, size_t cap);
 #endif

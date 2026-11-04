@@ -298,13 +298,13 @@ int rubi_readings_copy(void *dst, size_t cap, const RubiReadings *src)
 
 int rubi_readings_log_line(const RubiReadings *r, const RubiReadingsStep *s, char *out, size_t cap)
 {
-    int done = 0;
+    int done = 0, n;
     for (int i = 0; i < r->n_ranges; i++)
         done += r->ranges[i].state != RUBI_RANGE_PENDING;
-    if (s->range < 0)
-        return vjo_snprintf(out, cap, "readings: all %d ranges done, %u lookups", (int)r->n_ranges,
-                            (unsigned)r->lookups);
-    return vjo_snprintf(out, cap,
+    if (s->range < 0 || s->range >= r->n_ranges)
+        n = vjo_snprintf(out, cap, "readings: all %d ranges done, %u lookups", (int)r->n_ranges, (unsigned)r->lookups);
+    else
+        n = vjo_snprintf(out, cap,
                         "readings range %d/%d [%u, %u): %d readings, %u lookups, %u reads %u B, rc=%d, %u ms; "
                         "reads %u ms, scratch %u B; %d of %d ranges done, pool %u/%u B",
                         s->range + 1, (int)r->n_ranges, (unsigned)r->ranges[s->range].from,
@@ -312,4 +312,6 @@ int rubi_readings_log_line(const RubiReadings *r, const RubiReadingsStep *s, cha
                         (unsigned)s->io.bytes, s->rc, (unsigned)(s->us / 1000u), (unsigned)(s->io.read_us / 1000u),
                         (unsigned)s->scratch_peak, done, (int)r->n_ranges, (unsigned)r->pool_used,
                         (unsigned)r->pool_size);
+    /* what was written, not snprintf's whole length */
+    return n < 0 || !cap ? 0 : (size_t)n >= cap ? (int)cap - 1 : n;
 }

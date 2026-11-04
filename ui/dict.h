@@ -97,7 +97,7 @@ VjoPlatform *rubi_dict_platform(RubiDict *d);
 
 /* One log.txt line for a lookup, in Rubi for Vita's form (shell/worker.c log_lookup) with the PSP's figures:
  * lookup cursor at 12: 3 chars, dictionary 1/2, page 1/2, 7 reads 20480 B, rc=0, 12 ms; "食べました" -> 食べる (たべる)
- * #1234; reads 9 ms, 1 seek, arena 21344/58752 B. Returns its length. */
+ * #1234; reads 9 ms, 1 seek, arena 21344/58752 B. Returns the bytes written (a long line is cut at cap - 1). */
 int rubi_dict_log_line(const RubiDict *d, const RubiDictLookup *l, char *out, size_t cap);
 
 /* Closes the dictionaries (Rubi's session) and forgets the block: nothing stays open. */
