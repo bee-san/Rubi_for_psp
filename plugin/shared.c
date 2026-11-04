@@ -1,0 +1,7 @@
+/* The shared sources the resident module is built from, compiled here so no object lands in core/ or in a
+ * submodule. */
+#include "../core/ledger.c"
+#include "../core/fmt.c"
+#include "../core/discid.c"
+#include "../core/paths.c"
+#include "../third_party/Rubi_for_vita/core/boot_guard.c"

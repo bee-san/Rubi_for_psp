@@ -1,0 +1,33 @@
+# The merge gate's lanes on GitHub Actions (AGENTS.md). On this private repository Actions do not run, and the
+# local gate is the merge gate; this workflow is kept working for when they do.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Packages
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang cmake libgl-dev libegl-dev zlib1g-dev libpng-dev
+      - name: Toolchain and emulator cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/rubi-psp-tools
+          key: rubi-psp-tools-pspdev-v20261001-ppsspp-1.20.4-sdl-2.32.10
+      - name: Gate
+        run: bash tools/gate.sh
+      - name: Gate logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-logs
+          path: build/gate
