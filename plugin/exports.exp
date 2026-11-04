@@ -1,5 +1,6 @@
-# rubi.prx's exports: the syslib entries the module manager reads (module_start, module_stop, module_info, and
-# module_start_thread_parameter, which sets module_start's stack: design §3.3). Nothing else is exported.
+# rubi.prx's exports: the syslib entries the module manager reads (module_start, module_stop, module_info,
+# module_start_thread_parameter, which sets module_start's stack: design §3.3, and module_reboot_phase, which LoadExec
+# calls at every exit: design §12). Nothing else is exported.
 PSP_BEGIN_EXPORTS
 
 PSP_EXPORT_START(syslib, 0, 0x8000)
@@ -7,6 +8,7 @@ PSP_EXPORT_FUNC_HASH(module_start)
 PSP_EXPORT_FUNC_HASH(module_stop)
 PSP_EXPORT_VAR_HASH(module_info)
 PSP_EXPORT_VAR_HASH(module_start_thread_parameter)
+PSP_EXPORT_FUNC_HASH(module_reboot_phase)
 PSP_EXPORT_END
 
 PSP_END_EXPORTS

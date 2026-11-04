@@ -11,6 +11,9 @@ module_stop_thread_parameter), and the entry and stack of every rubi_thread_crea
 that is in no .ci file fails (it would count as 0 B). A chain that calls into the firmware (a function with no frame in
 any .ci file) gets FIRMWARE_ALLOWANCE bytes added once [estimate until measured on a PSP: the firmware's frames run on
 our stack there]. Recursion and indirect calls not listed in INDIRECT fail the check (their depth is unknown).
+
+The hooks (design §14): every function whose name starts with HOOK_PREFIX runs on a game thread's kernel stack inside
+a syscall; it and everything it calls must keep each frame within HOOK_FRAME_MAX bytes.
 """
 import argparse
 import re
@@ -29,7 +32,7 @@ ALLOWED = {
         "IoFileMgrForKernel", "SysMemForKernel", "SysclibForKernel", "ThreadManForKernel", "ModuleMgrForKernel",
         "LoadCoreForKernel", "UtilsForKernel", "InterruptManagerForKernel", "KDebugForKernel", "StdioForKernel",
         "SystemCtrlForKernel", "sceCtrl_driver", "sceDisplay_driver", "scePower_driver", "sceReg_driver",
-        "sceGe_driver", "sceSyscon_driver", "sceImpose_driver", "LoadExecForKernel",
+        "sceGe_driver", "sceSyscon_driver", "sceImpose_driver", "LoadExecForKernel", "sceSysEventForKernel",
     },
 }
 ALLOWED["ui"] = ALLOWED["resident"]
@@ -46,13 +49,21 @@ THREAD_CREATE = re.compile(r"rubi_thread_create(?:_in)?\s*\(\s*[A-Z0-9_]+\s*,\s*
 # with --gc-sections drops them.
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
                "module_start_thread_parameter": 0x0F7C276C}
+# Per module: the resident module also marks the clean exit in LoadExec's reboot phase (design §12).
+SYSLIB_EXTRA = {"resident": {"module_reboot_phase": 0xADF12745}, "ui": {}}
+# Each module's declared start-thread stack (module_start_thread_parameter).
+START_STACK = {"resident": "RUBI_STACK_MODULE_START", "ui": "RUBI_BUDGET_XB_UI_START_STACK"}
+HOOK_PREFIX = "hook_"
+HOOK_FRAME_MAX = 256  # design §14: a hook runs on the game thread's kernel stack
 
 # Indirect calls, by caller: the functions each may call through a pointer. A function (caller or target) is named by
 # its name without GCC's .isra/.part/.constprop suffixes; a static one may be named with its file too ("file.c:name"),
 # which matches only that file's. A caller named so is matched first. A target named by its name alone counts as the
 # deepest of the module's functions with that name. An indirect call not listed fails the chain check (its depth would be
 # unknown), and so does a listed target the module has no function of (it would count as 0 B); add an indirect call's
-# targets here when you add one.
+# targets here when you add one. Two targets are not functions: "firmware" is a call into the firmware
+# (FIRMWARE_ALLOWANCE), and "host" a call from rubi_ui.prx into rubi.prx's RubiHost callbacks (HOST_FRAMES, checked on
+# rubi.prx with --host).
 INDIRECT = {
     "rubi_probe": ["query", "total_free", "max_free", "line"],
     "rubi_probe_is_ppsspp": ["query"],
@@ -93,6 +104,41 @@ RECURSION = {
     "sentence_reading.c:parse": 4,  # Rubi's MAX_DEPTH (core/sentence_reading.c: parse is called with depth + 1 < 4)
     "sentence_reading.c:fit": 64,   # each call is one character further into a word of at most WORD_MAX (64)
 }
+INDIRECT_BY_MODULE = {
+    "resident": {
+        # the preflight reads the partitions through the probe's calls (plugin/probe.c)
+        "rubi_preflight": ["query", "total_free", "max_free"],
+        "check_candidate": ["query"],
+        "load_and_arm": ["total_free"],
+        "reap": ["total_free"],
+        # the freeze's release steps (plugin/overlay.c's ops)
+        "rubi_fz_watchdog": ["op_lock", "op_unlock", "op_ui_alive", "op_ui_priority", "op_main_priority", "op_release",
+                             "op_input", "rubi_fz_close"],
+        "rubi_fz_close": ["op_lock", "op_unlock", "op_release", "op_input", "op_main_priority"],
+        "fz_lock": ["op_lock"],
+        "fz_unlock": ["op_unlock"],
+        # the intercept's driver calls (plugin/hooks.c)
+        "rubi_intercept_apply": ["ic_get", "ic_set"],
+        "rubi_intercept_restore": ["ic_set"],
+        # the hooks call the original: the firmware's own function (a CFW) or its syscall (the PPSSPP trampoline)
+        **{f"hook_{n}": ["firmware"] for n in ("setfb", "wvs", "wvscb", "wv", "wvcb", "wvm", "wvmcb", "peek_pos",
+                                                "peek_neg", "read_pos", "read_neg", "peek_pos2", "peek_neg2",
+                                                "read_pos2", "read_neg2", "peek_latch", "read_latch")},
+        "exit_game_hook": ["firmware"],
+        "exit_game_status_hook": ["firmware"],
+    },
+    "ui": {
+        # rubi_ui.prx calls its host (RubiHost, in rubi.prx) through pointers
+        **{f: ["host"] for f in ("rubi_ui_thread", "ui_open", "ui_loop", "ui_close", "ui_wait_freeze", "ui_message",
+                                 "ui_log", "dump", "draw_pattern", "restore", "ge_idle", "get_frame", "take_buffers",
+                                 "free_buffers", "hang_until_abort", "rubi_ui_mem_alloc", "rubi_ui_mem_free")},
+    },
+}
+# The frames of any RubiHost callback's chain in rubi.prx (plugin/overlay.c's h_* functions), the firmware's not
+# included: checked on rubi.prx (--host), charged to every rubi_ui.prx chain that calls the host, which then also gets
+# FIRMWARE_ALLOWANCE once [a bound the check on rubi.prx keeps true].
+HOST_PREFIX = "h_"
+HOST_FRAMES = 2048
 
 NODE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"]*)"')
 EDGE = re.compile(r'edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"')
@@ -166,17 +212,23 @@ def recursion_limit(title):
     return None
 
 
+# INDIRECT's targets that are not functions of the module (see INDIRECT's comment)
+PSEUDO_TARGETS = ("firmware", "host")
+
+
 def worst_chain(fn, graph, stack=()):
     """(bytes of our frames, calls the firmware, path) of the deepest chain from fn."""
     size, edges, _, by_name = graph
     title = fn if fn in size else by_name.get(fn, fn)
+    if fn == "host":
+        return HOST_FRAMES, True, [f"host (rubi.prx's RubiHost callbacks: at most {HOST_FRAMES} B of frames)"]
     if title == "__indirect_call":
         targets = indirect_targets(stack[-1]) if stack else None
         if targets is None:
             raise ValueError("an indirect call not in check_psp.py's INDIRECT: " + " -> ".join(stack))
         best = (0, False, [])
         for target in targets:
-            titles = target_titles(target, graph)
+            titles = [target] if target in PSEUDO_TARGETS else target_titles(target, graph)
             if not titles:
                 raise ValueError(f"INDIRECT's target {target} is no function of this module (it would count as 0 B): "
                                  + " -> ".join(stack))
@@ -203,9 +255,9 @@ def worst_chain(fn, graph, stack=()):
     return size[title] + best[0], firmware, [f"{title} {size[title]} B"] + best[2]
 
 
-def entries_from_source(d: Path) -> list:
+def entries_from_source(d: Path, module: str = "resident") -> list:
     """The thread entries the code declares (see the docstring)."""
-    entries = ["module_start=RUBI_STACK_MODULE_START", f"module_stop={MODULE_STOP_STACK}"]
+    entries = [f"module_start={START_STACK[module]}", f"module_stop={MODULE_STOP_STACK}"]
     for c in sorted(d.glob("*.c")):
         for fn, stack in THREAD_CREATE.findall(c.read_text("utf-8", "replace")):
             entries.append(f"{fn}={stack}")
@@ -237,21 +289,94 @@ def check_entries(entries, su_dirs, budget) -> tuple:
     return errors, lines
 
 
+def check_hooks(su_dirs, prefix=HOOK_PREFIX, limit=HOOK_FRAME_MAX) -> tuple:
+    """(errors, report lines): every hook and everything it calls keeps each frame within limit."""
+    size, edges, _, by_name = graph = load_callgraph(su_dirs)
+    errors, lines = [], []
+    hooks = sorted(t for t in size if t.split(":")[-1].startswith(prefix))
+    for h in hooks:
+        seen, todo, worst = set(), [h], (0, h)
+        while todo:
+            t = todo.pop()
+            if t in seen:
+                continue
+            seen.add(t)
+            if t == "__indirect_call" or t not in size:
+                continue
+            worst = max(worst, (size[t], t))
+            if size[t] > limit:
+                errors.append(f"hook {h.split(':')[-1]}: {t} has a {size[t]} B frame, over the hooks' {limit} B")
+            for c in edges.get(t, ()):
+                todo.append(c if c in size else by_name.get(c, c))
+        try:
+            ours, fw, path = worst_chain(h, graph)
+        except ValueError as e:
+            errors.append(f"hook {h}: {e}")
+            continue
+        lines.append(f"  hook {h.split(':')[-1]}: largest frame {worst[0]} B ({worst[1]}), deepest chain {ours} B of ours")
+    if not hooks:
+        lines.append(f"  no {prefix}* functions")
+    return errors, lines
+
+
+def host_assignments(root: Path = ROOT) -> dict:
+    """field -> function for every RubiHost function pointer plugin/overlay.c sets (include/rubi_api.h's fields)."""
+    api = (root / "include" / "rubi_api.h").read_text()
+    fields = set(re.findall(r"\(\*(\w+)\)\s*\(", api[api.index("typedef struct RubiHost"):]))
+    src = (root / "plugin" / "overlay.c").read_text()
+    found = dict(re.findall(r"\bhost\.(\w+)\s*=\s*([A-Za-z_]\w*)\s*;", src))  # assignments
+    m = re.search(r"static RubiHost host = \{(.*?)\};", src, re.S)  # and the static initializer
+    if m:
+        found.update(re.findall(r"\.(\w+)\s*=\s*([A-Za-z_]\w*)\s*,", m.group(1)))
+    return {f: fn for f, fn in found.items() if f in fields}
+
+
+def check_host(su_dirs) -> tuple:
+    """(errors, report lines): every RubiHost callback is an h_* function, and its frames are within HOST_FRAMES."""
+    graph = load_callgraph(su_dirs)
+    errors, lines, worst = [], [], (0, "")
+    assigned = host_assignments()
+    for field, fn in sorted(assigned.items()):
+        if not fn.startswith(HOST_PREFIX):
+            errors.append(f"RubiHost.{field} = {fn}: a RubiHost callback must be named {HOST_PREFIX}* (its chain is "
+                          "checked against the UI module's host allowance)")
+    for t in sorted(t for t in graph[0] if t.split(":")[-1].startswith(HOST_PREFIX)):
+        try:
+            ours, _, _ = worst_chain(t, graph)
+        except ValueError as e:
+            errors.append(f"host callback {t}: {e}")
+            continue
+        worst = max(worst, (ours, t))
+        if ours > HOST_FRAMES:
+            errors.append(f"host callback {t}: its chain needs {ours} B of frames, more than the {HOST_FRAMES} B the UI "
+                          "module's checks charge for a host call")
+    if not worst[1]:
+        errors.append(f"no {HOST_PREFIX}* RubiHost callbacks found")
+    lines.append(f"  RubiHost callbacks: {len(assigned)} set, deepest {worst[0]} B of frames ({worst[1]}), "
+                 f"{HOST_FRAMES} B charged to the UI")
+    return errors, lines
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", nargs=2, action="append", metavar=("NAME", "ELF"), required=True)
     ap.add_argument("--su", action="append", default=[], help="directory with the module's .su and .ci files")
     ap.add_argument("--entry", action="append", default=[], help="FUNCTION=LIMIT (bytes or a budget header name)")
     ap.add_argument("--src", action="append", default=[], help="a source directory whose thread entries to check")
+    ap.add_argument("--hooks", action="store_true", help=f"check the {HOOK_PREFIX}* functions' frames (resident)")
+    ap.add_argument("--host", action="store_true", help=f"check the {HOST_PREFIX}* RubiHost callbacks' chains (resident)")
     ap.add_argument("--nm", default=shutil.which("psp-nm") or "psp-nm")
     args = ap.parse_args()
     budget = parse_budget(ROOT / "include" / "rubi_ledger_budget.h")
     errors = []
+    if len({name for name, _ in args.module}) > 1:
+        errors.append("one module per call: the indirect calls, frame limits and entries are the module's own")
+    INDIRECT.update(INDIRECT_BY_MODULE.get(args.module[0][0], {}))
     for name, elf in args.module:
         syms = symbols(args.nm, Path(elf))
         prx = Path(elf).with_suffix(".prx")
         blob = prx.read_bytes() if prx.exists() else Path(elf).read_bytes()
-        for export, nid in SYSLIB_NIDS.items():
+        for export, nid in {**SYSLIB_NIDS, **SYSLIB_EXTRA.get(name, {})}.items():
             if nid.to_bytes(4, "little") not in blob:
                 errors.append(f"{name}: {prx.name if prx.exists() else elf} does not export {export} (NID 0x{nid:08X})")
         libs = sorted(s[len("__stub_module_"):] for s in syms if s.startswith("__stub_module_"))
@@ -281,10 +406,20 @@ def main() -> int:
         print(f"  biggest stack frame {biggest[0]} B ({biggest[1]}), limit {limit} B")
     entries = list(args.entry)
     for d in args.src:
-        entries += entries_from_source(Path(d))
+        entries += entries_from_source(Path(d), args.module[0][0])
     if entries:
         chain_errors, lines = check_entries(list(dict.fromkeys(entries)), args.su, budget)
         errors += chain_errors
+        for line in lines:
+            print(line)
+    if args.hooks:
+        hook_errors, lines = check_hooks(args.su)
+        errors += hook_errors
+        for line in lines:
+            print(line)
+    if args.host:
+        host_errors, lines = check_host(args.su)
+        errors += host_errors
         for line in lines:
             print(line)
     for e in errors:

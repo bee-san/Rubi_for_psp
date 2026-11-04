@@ -58,7 +58,8 @@ else
 fi
 [ $host_ok = 1 ] && lane host PASS "${host_detail[*]}" || lane host FAIL "${host_detail[*]}"
 
-# ---- psp: the release, self-test and debug builds of rubi.prx, the debug build's test module, fakevn, their gates
+# ---- psp: the release, self-test and debug builds of rubi.prx and rubi_ui.prx, the debug build's test module, fakevn,
+# their gates
 psp_ok=1
 keep() { # keep NAME DIR STEM [SUBDIR]: a build's PRX, ELF, map, stack files and objects in build/psp/NAME
   local out=build/psp/$1
@@ -79,8 +80,16 @@ else
     else
       psp_ok=0; psp_why="build $v failed: build/gate/psp-$v.log"
     fi
+    # the UI module (design §3.1): the zips take build/psp/ui/<build>/rubi_ui.prx
+    if make -C ui clean > /dev/null 2>&1 && make -C ui -j "$JOBS" $flags > "$LOGS/psp-ui-$v.log" 2>&1; then
+      python3 tools/check_ledger.py --map ui=ui/rubi_ui.map > "$LOGS/ledger-map-ui-$v.log" 2>&1
+      keep ui/$v ui rubi_ui || { psp_ok=0; psp_why="keeping the UI module's build $v failed"; }
+    else
+      psp_ok=0; psp_why="the UI module's build $v failed: build/gate/psp-ui-$v.log"
+    fi
   done
   make -C plugin clean > /dev/null 2>&1
+  make -C ui clean > /dev/null 2>&1
   if make -C probe clean > /dev/null 2>&1 && make -C probe -j "$JOBS" > "$LOGS/psp-probe.log" 2>&1; then
     python3 tools/check_ledger.py --map probe=probe/rubi_probe.map > "$LOGS/ledger-map-probe.log" 2>&1
     keep probe probe rubi_probe || { psp_ok=0; psp_why="keeping the test module failed"; }
@@ -109,8 +118,12 @@ else
   fi
   if [ $psp_ok = 1 ]; then
     for v in $BUILDS; do
-      src=(--src plugin); [ $v = debug ] && src+=(--src plugin/debug)
+      # the resident module: its threads, and (the debug build has no overlay) its hooks' frames (<= 256 B) and its
+      # RubiHost callbacks' chains
+      src=(--src plugin --hooks --host); [ $v = debug ] && src=(--src plugin --src plugin/debug)
       python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su "${src[@]}" \
+        >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
+      python3 tools/check_psp.py --module ui build/psp/ui/$v/rubi_ui.elf --su build/psp/ui/$v/su --src ui \
         >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
     done
     python3 tools/check_psp.py --module probe build/psp/probe/rubi_probe.elf --su build/psp/probe/su \
@@ -126,21 +139,25 @@ else
       { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
   fi
   size() { stat -c %s "build/psp/$1/$2.prx"; }
-  [ $psp_ok = 1 ] && psp_why="release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B, probe module $(size probe rubi_probe) B, dictionary module $(size dicttest rubi_dicttest) B, UI libraries module $(size uilibs rubi_ui_libs) B; imports, exports, newlib, frames, chains ok"
+  [ $psp_ok = 1 ] && psp_why="rubi.prx release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B; rubi_ui.prx release $(size ui/release rubi_ui) B, selftest $(size ui/selftest rubi_ui) B; probe module $(size probe rubi_probe) B, dictionary module $(size dicttest rubi_dicttest) B, UI libraries module $(size uilibs rubi_ui_libs) B; imports, exports, newlib, frames, chains, hook frames ok"
 fi
 [ $psp_ok = 1 ] && lane psp PASS "$psp_why" || lane psp FAIL "$psp_why"
 
 # ---- ledger: the budget table, the allocation sites, the built modules' sizes
 mods=()
 if [ $psp_ok = 1 ]; then
-  for v in $BUILDS; do mods+=(--module resident=build/psp/$v/rubi.elf --objects resident=build/psp/$v/obj); done
+  for v in $BUILDS; do
+    mods+=(--module resident=build/psp/$v/rubi.elf --objects resident=build/psp/$v/obj)
+    mods+=(--module ui=build/psp/ui/$v/rubi_ui.elf --objects ui=build/psp/ui/$v/obj)
+  done
   mods+=(--module probe=build/psp/probe/rubi_probe.elf --objects probe=build/psp/probe/obj)
   mods+=(--objects dicttest=build/psp/dicttest/obj --objects uilibs=build/psp/uilibs/obj)
 fi
 maps_ok=1
 for v in $BUILDS probe dicttest uilibs; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
+for v in $BUILDS; do grep -q '^ledger: PASS' "$LOGS/ledger-map-ui-$v.log" 2>/dev/null || maps_ok=0; done
 if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ] && [ $maps_ok = 1 ]; then
-  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 3 builds and the test module within budget; their objects, the dictionary module's, the UI libraries' and their archive members allocate only in mem.o"
+  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident and UI modules' 3 builds each and the test module within budget; their objects, the dictionary module's, the UI libraries' and their archive members allocate only in mem.o"
 else
   lane ledger FAIL "build/gate/ledger.log$([ $maps_ok = 1 ] || echo ', ledger-map-*.log')$([ $psp_ok = 1 ] || echo '; modules not built')"
 fi
@@ -149,8 +166,9 @@ fi
 if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
   pp_ok=1; pp_detail=()
   for v in selftest release debug; do
-    if timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --prx build/psp/$v/rubi.prx --disc fakevn/disc \
-         --build $v --probe-prx build/psp/probe/rubi_probe.prx > "$LOGS/ppsspp-$v.log" 2>&1; then
+    if timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --prx build/psp/$v/rubi.prx \
+         --ui build/psp/ui/$v/rubi_ui.prx --disc fakevn/disc --build $v --probe-prx build/psp/probe/rubi_probe.prx \
+         > "$LOGS/ppsspp-$v.log" 2>&1; then
       pp_detail+=("$(tail -n1 "$LOGS/ppsspp-$v.log" | sed 's/^ppsspp //')")
     else
       pp_ok=0; pp_detail+=("$v: $(grep -c '^FAIL' "$LOGS/ppsspp-$v.log") failed, build/gate/ppsspp-$v.log")
@@ -175,12 +193,14 @@ if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
   pk_ok=1; pk_mode=--standin; pk_allow=--allow-standin; pk_what="stand-in assets"
   [ $ASSETS = 1 ] && { pk_mode=--assets; pk_allow=; pk_what="the pinned assets"; }
   rm -rf build/package
-  if python3 tools/package.py $pk_mode --prx-dir build/psp -o build/package > "$LOGS/package.log" 2>&1; then
+  if python3 tools/package.py $pk_mode --prx-dir build/psp --ui-prx-dir build/psp/ui -o build/package \
+       > "$LOGS/package.log" 2>&1; then
     normal=$(ls build/package/Rubi-PSP-*.zip | grep -v -- -debug | head -n 1)
     debug=$(ls build/package/Rubi-PSP-*-debug*.zip | head -n 1)
     for z in "$normal" "$debug"; do
       other=$debug; [ "$z" = "$debug" ] && other=$normal
-      python3 tools/e2e_package.py "$z" --prx-dir build/psp $pk_allow --other "$other" >> "$LOGS/package-e2e.log" 2>&1 ||
+      python3 tools/e2e_package.py "$z" --prx-dir build/psp --ui-prx-dir build/psp/ui $pk_allow --other "$other" \
+        >> "$LOGS/package-e2e.log" 2>&1 ||
         pk_ok=0
       timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --zip "$z" --disc fakevn/disc \
         >> "$LOGS/package-ppsspp.log" 2>&1 || pk_ok=0

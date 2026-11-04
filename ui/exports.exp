@@ -1,0 +1,13 @@
+# rubi_ui.prx's exports: the syslib entries the module manager reads (module_start, module_stop, module_info and
+# module_start_thread_parameter, which starts it at priority 0x77 with a 4 KiB stack: design §3.3, §4). RubiMain and
+# this module talk through RubiHost (include/rubi_api.h), not through NID exports.
+PSP_BEGIN_EXPORTS
+
+PSP_EXPORT_START(syslib, 0, 0x8000)
+PSP_EXPORT_FUNC_HASH(module_start)
+PSP_EXPORT_FUNC_HASH(module_stop)
+PSP_EXPORT_VAR_HASH(module_info)
+PSP_EXPORT_VAR_HASH(module_start_thread_parameter)
+PSP_EXPORT_END
+
+PSP_END_EXPORTS

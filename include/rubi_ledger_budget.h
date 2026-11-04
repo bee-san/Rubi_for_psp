@@ -29,10 +29,13 @@
 #define RUBI_TEXT_RING (8u * RUBI_KIB)                /* in the module's bss: the latest raw hooked lines [estimate] */
 #define RUBI_LOG_RING (2u * RUBI_KIB)                 /* in the module's bss: appended at start and while frozen */
 /* rubi.prx's load peak: the larger of its file and its text + data + bss, rounded to 256 B, with both rings in its
- * bss. The skeleton needs 16,640 B (release) and 16,896 B (self-test) [measured: check_ledger.py on the gate's
- * builds]; 48 KiB is the design's [estimate] for the whole resident module (about 28 KiB of code [estimate], the
- * rings and the bss of design §3.3). */
-#define RUBI_BUDGET_K_MODULE (48u * RUBI_KIB)
+ * bss. The skeleton needed 16,640 B (release) and 16,896 B (self-test); with the display part the builds need
+ * 45,568 B (release) and 49,152 B (self-test), the debug build (no overlay) 40,192 B [measured: check_ledger.py on
+ * the gate's builds]. The file sets the peak: its relocations (.rel.text) are 9,488 B of the release build's file
+ * [measured: psp-readelf], which the design's 48 KiB [estimate] (about 28 KiB of code, the rings, the bss of design
+ * §3.3) did not count. 52 KiB [chosen]: the self-test build's measured peak and 4 KiB, within the pool's limit; the
+ * hooks part's ring and code will need the pool's limit looked at again (docs/display.md). */
+#define RUBI_BUDGET_K_MODULE (52u * RUBI_KIB)
 #define RUBI_STACK_RESIDENT (8u * RUBI_KIB)           /* RubiMain: file and module calls run on it [cited: review F9] */
 #define RUBI_BUDGET_K_MAIN_STACK RUBI_STACK_RESIDENT
 #define RUBI_STACK_MODULE_START (8u * RUBI_KIB)       /* module_start's thread, declared (module_start_thread_parameter) */
@@ -96,6 +99,11 @@
 /* The preflight's tiers (design §3.4), before the reserve. */
 #define RUBI_TIER_NO_OCR (RUBI_WORST_EXTRA_BASE + RUBI_WORST_EXTRA_READ)
 #define RUBI_TIER_MESSAGE (RUBI_BUDGET_XB_UI_MODULE + RUBI_BUDGET_XB_UI_START_STACK + RUBI_BUDGET_XB_UI_STACK)
+/* The message-only tier also takes a 32 KiB band buffer (16 rows at 8888 are 30,720 B [computed: design §12]). It is
+ * taken under the frame backup's row, which that tier does not use, so it adds nothing to the pool's worst case. */
+#define RUBI_MESSAGE_BAND (32u * RUBI_KIB)
+#define RUBI_TIER_MESSAGE_ONLY (RUBI_TIER_MESSAGE + RUBI_MESSAGE_BAND)
+#define RUBI_CHECK_BAND_IN_BACKUP (RUBI_BUDGET_XB_FRAME_BACKUP - RUBI_MESSAGE_BAND)
 /* The reserve left free beside us, per partition [estimates; revised after design §17]. */
 #define RUBI_RESERVE_P9 (1024u * RUBI_KIB)
 #define RUBI_RESERVE_P11 (512u * RUBI_KIB)
