@@ -97,8 +97,16 @@ static int rubi_main(SceSize args, void *argp)
     }
     rubi_log_flush();
 #endif
-    for (;;)
-        sceKernelSleepThread();
+#ifdef RUBI_DEBUG
+    rubi_debug_main(); /* the memory probe: the nub, then a line every 10 s; it does not return */
+#endif
+    for (;;) {
+        if (g_rubi.ppsspp) /* PPSSPP 1.20.4 lacks ThreadManForKernel's sceKernelSleepThread, which returns at once
+                            * there: without this the thread spins [measured: PPSSPPHeadless's log, NID 0x9ACE131E] */
+            sceKernelDelayThread(60u * 1000u * 1000u);
+        else
+            sceKernelSleepThread();
+    }
     return 0;
 }
 
@@ -132,6 +140,9 @@ int module_start(SceSize args, void *argp)
         return inert(rubi_start_reason(decision, 0));
     rubi_mem_init();
     rubi_probe_log("start");
+#ifdef RUBI_DEBUG
+    rubi_debug_start(); /* the probe's record, frame test and read test: before the game runs */
+#endif
     th = rubi_thread_create(RUBI_ITEM_RESIDENT_STACK, "RubiMain", rubi_main, RUBI_MAIN_PRIO, RUBI_STACK_RESIDENT);
     if (th < 0) {
         /* Without its thread the module cannot work: unload complete, so a memory shortage costs no safe start. */
@@ -149,6 +160,7 @@ int module_start(SceSize args, void *argp)
      * display part moves "ok" to the exit hooks and the first overlay close (design §12). A write at start. */
     rubi_boot_mark(4);
     rubi_log_flush();
+    g_rubi.started = 1; /* the log is RubiMain's from here */
     return 0;
 }
 

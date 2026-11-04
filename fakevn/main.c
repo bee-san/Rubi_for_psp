@@ -31,16 +31,37 @@ __attribute__((noinline)) void show_page(const char *text)
     pspDebugScreenPrintf("page of %d bytes        ", i);
 }
 
+/* ms0:/fakevn.ini's "seconds = N" (a test that needs a longer game, such as the debug build's probe lines every 10 s):
+ * the pages are shown again and again for N seconds. 0 without the file: each page once. */
+static int run_seconds(void)
+{
+    char buf[64];
+    int n, i, v = 0;
+    SceUID fd = sceIoOpen("ms0:/fakevn.ini", PSP_O_RDONLY, 0);
+    if (fd < 0)
+        return 0;
+    n = sceIoRead(fd, buf, sizeof(buf) - 1);
+    sceIoClose(fd);
+    for (i = 0; i < n && (buf[i] < '0' || buf[i] > '9'); i++)
+        ;
+    for (; i < n && buf[i] >= '0' && buf[i] <= '9' && v < 3600; i++)
+        v = v * 10 + (buf[i] - '0');
+    return v;
+}
+
 int main(void)
 {
-    int p, f;
+    int p = 0, f, frames, shown = 0;
     pspDebugScreenInit();
     pspDebugScreenPrintf("fakevn: Rubi for PSP test VN\n");
-    for (p = 0; p < FAKEVN_PAGES; p++) {
+    frames = run_seconds() * 60;
+    do {
         show_page(fakevn_pages[p]);
         for (f = 0; f < FAKEVN_FRAMES_PER_PAGE; f++)
             sceDisplayWaitVblankStart();
-    }
+        shown += FAKEVN_FRAMES_PER_PAGE;
+        p = (p + 1) % FAKEVN_PAGES;
+    } while (p != 0 || shown < frames);
     sceKernelExitGame();
     return 0;
 }

@@ -7,7 +7,10 @@
  *   RUBI_BUDGET_XB_*  pool "extra", the base held for the whole open
  *   RUBI_BUDGET_XO_*  pool "extra", the OCR job
  *   RUBI_BUDGET_XR_*  pool "extra", the reading jobs (readings, a card, earlier lines; they may overlap each other)
- *                     extra's worst case = sum(XB) + max(sum(XO), sum(XR)): the two job sets never overlap
+ *   RUBI_BUDGET_XP_*  pool "extra", the debug build's memory probe (RubiMain's and module_start's steps, never during
+ *                     an open: RubiMain runs the probe's steps and the opens one at a time)
+ *                     extra's worst case = max(sum(XB) + max(sum(XO), sum(XR)), sum(XP)): the two job sets never
+ *                     overlap, and the probe never overlaps an open
  * Every item in a wrapper's table (plugin/mem.c, ui/mem.c) names one RUBI_BUDGET_<P>_* of its pool.
  * The checker also fails when a pool's worst case exceeds RUBI_LIMIT_<POOL>, a RUBI_CHECK_* value is negative, or a
  * built module needs more than its declared size. Raising a number is a deliberate act the pull request must justify
@@ -94,8 +97,23 @@
 #define RUBI_RESERVE_P8 (512u * RUBI_KIB)
 #define RUBI_RESERVE_PPSSPP_P1 (256u * RUBI_KIB)
 
+/* The debug build's memory probe (design §17 items 1-3 and 9; docs/test-requests/release-probe.md), debug builds only:
+ * one step at a time, at game start (module_start) and 10 s in (RubiMain), each freed before the next. */
+#define RUBI_BUDGET_XP_MODULE (320u * RUBI_KIB)       /* rubi_probe.prx: the UI module's load peak, mostly bss [chosen] */
+#define RUBI_BUDGET_XP_START_STACK (4u * RUBI_KIB)    /* its start and stop threads: 4 KiB, declared in probe/exports.exp */
+#define RUBI_STACK_PROBE_THREAD RUBI_STACK_UI         /* a thread with RubiUi's stack, created with stackMpid */
+#define RUBI_BUDGET_XP_THREAD_STACK RUBI_STACK_PROBE_THREAD
+#define RUBI_BUDGET_XP_READ_BUF (64u * RUBI_KIB)      /* the dictionary read test's buffer: one 64 KiB read */
+#define RUBI_PROBE_FB_STRIDE 512u                     /* pixels a row, as games use [cited: design §2] */
+#define RUBI_BUDGET_XP_FRAME (RUBI_PROBE_FB_STRIDE * RUBI_SCREEN_H * 2u) /* the frame test's 565 framebuffer: 278,528 B */
+#define RUBI_WORST_EXTRA_PROBE (RUBI_BUDGET_XP_MODULE + RUBI_BUDGET_XP_START_STACK + RUBI_BUDGET_XP_THREAD_STACK + \
+                                RUBI_BUDGET_XP_READ_BUF + RUBI_BUDGET_XP_FRAME)
+/* The probe needs less than an open, so it never sets the pool's worst case (RUBI_WORST_EXTRA). */
+#define RUBI_CHECK_PROBE_WITHIN_OPEN (RUBI_WORST_EXTRA - RUBI_WORST_EXTRA_PROBE)
+
 /* Declared sizes of the built modules (load peaks); check_ledger.py --module checks them. */
 #define RUBI_MODULE_RESIDENT_DECLARED RUBI_BUDGET_K_MODULE
 #define RUBI_MODULE_UI_DECLARED RUBI_BUDGET_XB_UI_MODULE
+#define RUBI_MODULE_PROBE_DECLARED RUBI_BUDGET_XP_MODULE
 
 #endif

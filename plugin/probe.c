@@ -42,3 +42,7 @@ static const RubiProbeOps ops = {query, total_free, max_free, line, 0};
 int rubi_probe_detect_ppsspp(int args) { return rubi_probe_is_ppsspp(&ops, args); }
 
 void rubi_probe_log(const char *when) { rubi_probe(&ops, g_rubi.ppsspp, when); }
+
+#ifdef RUBI_DEBUG
+const RubiProbeOps *rubi_probe_ops(void) { return &ops; }
+#endif

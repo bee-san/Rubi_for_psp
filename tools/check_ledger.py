@@ -2,8 +2,8 @@
 """The memory ledger's check (docs/design.md §3.5, AGENTS.md memory rule 5).
 
 Fails when:
-  - a pool's worst case, derived from the budget header's naming rule (RUBI_BUDGET_K_*, _G_*, _XB_*, _XO_*, _XR_*),
-    differs from the header's RUBI_WORST_<POOL> or exceeds RUBI_LIMIT_<POOL>;
+  - a pool's worst case, derived from the budget header's naming rule (RUBI_BUDGET_K_*, _G_*, _XB_*, _XO_*, _XR_*,
+    _XP_*), differs from the header's RUBI_WORST_<POOL> or exceeds RUBI_LIMIT_<POOL>;
   - a RUBI_CHECK_* value is negative;
   - a source file compiled into a module calls an allocator, a pool creator, a thread creator or a module loader
     outside the wrappers (a text scan, for line numbers);
@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ["plugin", "ui", "core", "compat", "include"]  # every directory of ours compiled into a module
+SOURCES = ["plugin", "ui", "core", "compat", "include", "probe"]  # every directory of ours compiled into a module
 WRAPPERS = {"plugin/mem.c", "ui/mem.c"}
 WRAPPER_OBJECTS = {"mem.o"}
 # Functions that take memory from a partition, create a pool or a thread, or load a module (pspsdk's names).
@@ -38,13 +38,14 @@ ALLOC_NAME = (r"sceKernel(Alloc\w*|Allocate\w*|Create(Thread|Fpl|Vpl|Heap|MsgPip
 # Libraries whose members may be linked without a stack check: import stubs (a jump to a syscall, no frame) and the
 # module info object.
 STUB_LIBRARY = re.compile(r"^lib(pspkernel|psp\w+_driver|psp\w+_kernel(_\d+)?|pspmodinfo)\.a$")
-POOL_PREFIX = {"RUBI_POOL_KERNEL": ("K",), "RUBI_POOL_GAME": ("G",), "RUBI_POOL_EXTRA": ("XB", "XO", "XR")}
+POOL_PREFIX = {"RUBI_POOL_KERNEL": ("K",), "RUBI_POOL_GAME": ("G",), "RUBI_POOL_EXTRA": ("XB", "XO", "XR", "XP")}
 ITEM_RE = re.compile(r'\{\s*"([^"]*)"\s*,\s*(RUBI_POOL_[A-Z]+)\s*,\s*([^}]*?)\s*\}')
 WRAPPER_TABLES = ["plugin/mem.c", "ui/mem.c"]
 CALL_RE = re.compile(r"(?<![A-Za-z0-9_])(" + ALLOC_NAME + r")\b")
 SYMBOL_RE = re.compile(r"^(" + ALLOC_NAME + r")$")
 POOLS = {"KERNEL": ["K"], "GAME": ["G"], "EXTRA": None}
-MODULES = {"resident": "RUBI_MODULE_RESIDENT_DECLARED", "ui": "RUBI_MODULE_UI_DECLARED"}
+MODULES = {"resident": "RUBI_MODULE_RESIDENT_DECLARED", "ui": "RUBI_MODULE_UI_DECLARED",
+           "probe": "RUBI_MODULE_PROBE_DECLARED"}
 ROUND = 256
 
 
@@ -90,10 +91,12 @@ def parse_budget(path: Path) -> dict:
 
 
 def derived_worst(v: dict) -> dict:
-    """Each pool's worst case from the naming rule (see the header's comment)."""
+    """Each pool's worst case from the naming rule (see the header's comment): the extra pool's is an open (the base
+    and the larger job set) or the debug build's probe, whichever is larger (they never overlap)."""
     def total(prefix):
         return sum(val for k, val in v.items() if k.startswith("RUBI_BUDGET_" + prefix + "_"))
-    return {"KERNEL": total("K"), "GAME": total("G"), "EXTRA": total("XB") + max(total("XO"), total("XR"))}
+    return {"KERNEL": total("K"), "GAME": total("G"),
+            "EXTRA": max(total("XB") + max(total("XO"), total("XR")), total("XP"))}
 
 
 def scan_sources(root: Path) -> list:
