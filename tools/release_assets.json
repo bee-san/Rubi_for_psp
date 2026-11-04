@@ -1,0 +1,13 @@
+{
+  "note": "Release assets tools/package.py fetches (never committed; cached outside the repository, RUBI_ASSETS, default ~/.cache/rubi-psp-assets). The two dictionaries come from Rubi for Vita's public release zip below; each is also checked against the submodule's own pins (third_party/Rubi_for_vita/docs/plaintext-dictionaries.json 'key_filter', docs/vndb-names.json). The model and its attributions come from vita-vn-ocr's public releases, pinned by the submodule's tools/prepare_ocr.py (VOCR6_ASSETS, VOCR_MODEL_ATTRIBUTION_PIN, VOCR6_ATTRIBUTION_PIN).",
+  "rubi_release": {
+    "tag": "v0.11.0",
+    "url": "https://github.com/bee-san/Rubi_for_vita/releases/download/v0.11.0/Rubi-0.11.0.zip",
+    "bytes": 67297232,
+    "sha256": "dedd71e61a6feeeb8f0cccd4591a2d1e303fd28f8d46f415a4cfac18bc29ece9",
+    "members": {
+      "plaintext.vjdict": "ux0/data/VitaJPOverlay/dictionaries/plaintext.vjdict",
+      "vndb-names.vjdict": "ux0/data/VitaJPOverlay/dictionaries/vndb-names.vjdict"
+    }
+  }
+}

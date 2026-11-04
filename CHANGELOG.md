@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The memory probe build: the `-debug` zip's `rubi.prx` (`RUBI_DEBUG=1`, `plugin/debug/dprobe.c`) logs every existing
+  partition at start and every 10 s, loads a 320 KiB test module (`rubi_probe.prx`) and a thread with a 32 KiB stack
+  into P9, P11 and P8, logs P1's free size around each, times the dictionary's reads, samples the nub at rest, and
+  shows a test picture from VRAM and then from P9 at game start. It writes to the Memory Stick during play (the
+  release build never does), and skips a step that did not finish in an earlier run (`probe.txt`). The owner's steps:
+  `docs/test-requests/release-probe.md`. Not run on a PSP yet.
+- Packaging: `tools/package.py` builds `Rubi-PSP-<version>.zip` and `-debug.zip` (the pinned model and dictionaries,
+  the licences, `INSTALL.md`, `MANIFEST.json`, `SHA256SUMS`), reproducibly; `tools/e2e_package.py` checks a zip file
+  by file against the checkout and the gate's builds; the gate's `package` lane runs both with stand-ins and boots each
+  zip in PPSSPP. `INSTALL.md` (also `docs/install.md`): ARK-4, PRO-C, ME/LME and PPSSPP, uninstall, troubleshooting,
+  recovery.
+- PPSSPP: RubiMain no longer spins under PPSSPPHeadless (its `sceKernelSleepThread` is missing there), and the PSP
+  code no longer trusts the kernel `memset`'s return value (PPSSPP's returns 0).
+
 - The resident module's skeleton: the boot guard (Rubi for Vita's decision, `boot.txt` as a fixed 160 B record
   overwritten in place), the log (renamed to `log.old.txt` past 64 KiB), the memory probe's lines (each existing
   partition's free and largest block at start; never a free-size call for a missing partition), the platform

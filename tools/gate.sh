@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # The merge gate (AGENTS.md): every lane on the current checkout. GATE: PASS or GATE: FAIL, one line per lane;
 # logs in build/gate/. At most 8 parallel jobs (JOBS).
-#   bash tools/gate.sh
+#   bash tools/gate.sh [--assets]
+# --assets: the package lane packages the real pinned model and dictionaries (fetched once into RUBI_ASSETS, about
+# 236 MB) instead of its small stand-ins.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 JOBS=${JOBS:-8}
+ASSETS=0
+for arg in "$@"; do
+  case "$arg" in --assets) ASSETS=1 ;; *) echo "usage: bash tools/gate.sh [--assets]" >&2; exit 2 ;; esac
+done
+BUILDS="release selftest debug"
 LOGS=$ROOT/build/gate
 rm -rf "$LOGS" && mkdir -p "$LOGS"
 declare -a LINES
@@ -51,45 +58,64 @@ else
 fi
 [ $host_ok = 1 ] && lane host PASS "${host_detail[*]}" || lane host FAIL "${host_detail[*]}"
 
-# ---- psp: the release and self-test builds of rubi.prx, fakevn, and their gates
+# ---- psp: the release, self-test and debug builds of rubi.prx, the debug build's test module, fakevn, their gates
 psp_ok=1
+keep() { # keep NAME DIR STEM [SUBDIR]: a build's PRX, ELF, map, stack files and objects in build/psp/NAME
+  local out=build/psp/$1
+  mkdir -p "$out" && cp "$2/$3.prx" "$2/$3.elf" "$2/$3.map" "$out/" &&
+    rm -rf "$out/su" "$out/obj" && mkdir -p "$out/su" "$out/obj" &&
+    cp "$2"/*.su "$2"/*.ci "$out/su/" && cp "$2"/*.o "$out/obj/" &&
+    { [ -z "${4:-}" ] || { cp "$2/$4"/*.su "$2/$4"/*.ci "$out/su/" && cp "$2/$4"/*.o "$out/obj/"; }; }
+}
 if [ -z "$PSPDEV" ]; then
   psp_ok=0; psp_why="no pinned pspdev: build/gate/env.log"
 else
-  for v in release selftest; do
-    st=0; [ $v = selftest ] && st=1
-    if make -C plugin clean > /dev/null 2>&1 && make -C plugin -j "$JOBS" RUBI_SELFTEST=$st > "$LOGS/psp-$v.log" 2>&1; then
+  for v in $BUILDS; do
+    flags=; [ $v = selftest ] && flags=RUBI_SELFTEST=1; [ $v = debug ] && flags=RUBI_DEBUG=1
+    if make -C plugin clean > /dev/null 2>&1 && make -C plugin -j "$JOBS" $flags > "$LOGS/psp-$v.log" 2>&1; then
       # the link map's objects are on disk only now: check what the linker used before the next clean
       python3 tools/check_ledger.py --map resident=plugin/rubi.map > "$LOGS/ledger-map-$v.log" 2>&1
-      mkdir -p build/psp/$v && cp plugin/rubi.prx plugin/rubi.elf plugin/rubi.map build/psp/$v/ &&
-        rm -rf build/psp/$v/su build/psp/$v/obj && mkdir -p build/psp/$v/su build/psp/$v/obj &&
-        cp plugin/*.su plugin/*.ci build/psp/$v/su/ && cp plugin/*.o build/psp/$v/obj/
+      keep $v plugin rubi "$([ $v = debug ] && echo debug)" || { psp_ok=0; psp_why="keeping build $v failed"; }
     else
       psp_ok=0; psp_why="build $v failed: build/gate/psp-$v.log"
     fi
   done
   make -C plugin clean > /dev/null 2>&1
+  if make -C probe clean > /dev/null 2>&1 && make -C probe -j "$JOBS" > "$LOGS/psp-probe.log" 2>&1; then
+    python3 tools/check_ledger.py --map probe=probe/rubi_probe.map > "$LOGS/ledger-map-probe.log" 2>&1
+    keep probe probe rubi_probe || { psp_ok=0; psp_why="keeping the test module failed"; }
+  else
+    psp_ok=0; psp_why="the test module failed: build/gate/psp-probe.log"
+  fi
+  make -C probe clean > /dev/null 2>&1
   if [ $psp_ok = 1 ]; then
     make -C fakevn -j "$JOBS" > "$LOGS/fakevn.log" 2>&1 || { psp_ok=0; psp_why="fakevn failed: build/gate/fakevn.log"; }
   fi
   if [ $psp_ok = 1 ]; then
-    for v in release selftest; do
-      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su --src plugin \
+    for v in $BUILDS; do
+      src=(--src plugin); [ $v = debug ] && src+=(--src plugin/debug)
+      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su "${src[@]}" \
         >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
     done
+    python3 tools/check_psp.py --module probe build/psp/probe/rubi_probe.elf --su build/psp/probe/su \
+      --entry module_start=RUBI_BUDGET_XP_START_STACK --entry module_stop=RUBI_BUDGET_XP_START_STACK \
+      >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
   fi
-  [ $psp_ok = 1 ] && psp_why="release $(stat -c %s build/psp/release/rubi.prx) B, selftest $(stat -c %s build/psp/selftest/rubi.prx) B; imports, exports, newlib, frames, chains ok"
+  size() { stat -c %s "build/psp/$1/$2.prx"; }
+  [ $psp_ok = 1 ] && psp_why="release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B, probe module $(size probe rubi_probe) B; imports, exports, newlib, frames, chains ok"
 fi
 [ $psp_ok = 1 ] && lane psp PASS "$psp_why" || lane psp FAIL "$psp_why"
 
 # ---- ledger: the budget table, the allocation sites, the built modules' sizes
 mods=()
-[ $psp_ok = 1 ] && mods=(--module resident=build/psp/release/rubi.elf --module resident=build/psp/selftest/rubi.elf
-                         --objects resident=build/psp/release/obj --objects resident=build/psp/selftest/obj)
+if [ $psp_ok = 1 ]; then
+  for v in $BUILDS; do mods+=(--module resident=build/psp/$v/rubi.elf --objects resident=build/psp/$v/obj); done
+  mods+=(--module probe=build/psp/probe/rubi_probe.elf --objects probe=build/psp/probe/obj)
+fi
 maps_ok=1
-for v in release selftest; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
+for v in $BUILDS probe; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
 if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ] && [ $maps_ok = 1 ]; then
-  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 2 builds within budget; their objects and archive members allocate only in mem.o"
+  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 3 builds and the test module within budget; their objects and archive members allocate only in mem.o"
 else
   lane ledger FAIL "build/gate/ledger.log$([ $maps_ok = 1 ] || echo ', ledger-map-*.log')$([ $psp_ok = 1 ] || echo '; modules not built')"
 fi
@@ -97,9 +123,9 @@ fi
 # ---- ppsspp: the headless tests against fakevn (emulator behaviour only)
 if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
   pp_ok=1; pp_detail=()
-  for v in selftest release; do
+  for v in selftest release debug; do
     if timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --prx build/psp/$v/rubi.prx --disc fakevn/disc \
-         --build $v > "$LOGS/ppsspp-$v.log" 2>&1; then
+         --build $v --probe-prx build/psp/probe/rubi_probe.prx > "$LOGS/ppsspp-$v.log" 2>&1; then
       pp_detail+=("$(tail -n1 "$LOGS/ppsspp-$v.log" | sed 's/^ppsspp //')")
     else
       pp_ok=0; pp_detail+=("$v: $(grep -c '^FAIL' "$LOGS/ppsspp-$v.log") failed, build/gate/ppsspp-$v.log")
@@ -108,6 +134,32 @@ if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
   [ $pp_ok = 1 ] && lane ppsspp PASS "${pp_detail[*]}" || lane ppsspp FAIL "${pp_detail[*]}"
 else
   lane ppsspp FAIL "$([ -n "$PPSSPP" ] && echo 'PSP build failed' || echo 'no PPSSPPHeadless: build/gate/env.log')"
+fi
+
+# ---- package: both release zips from these builds (small stand-in assets unless --assets), tools/e2e_package.py on
+# each (files, sizes, checksums, the PRX files the gate built), and each zip extracted into PPSSPP's memory stick as a
+# user would and booted with fakevn
+if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
+  pk_ok=1; pk_mode=--standin; pk_allow=--allow-standin; pk_what="stand-in assets"
+  [ $ASSETS = 1 ] && { pk_mode=--assets; pk_allow=; pk_what="the pinned assets"; }
+  rm -rf build/package
+  if python3 tools/package.py $pk_mode --prx-dir build/psp -o build/package > "$LOGS/package.log" 2>&1; then
+    normal=$(ls build/package/Rubi-PSP-*.zip | grep -v -- -debug | head -n 1)
+    debug=$(ls build/package/Rubi-PSP-*-debug*.zip | head -n 1)
+    for z in "$normal" "$debug"; do
+      other=$debug; [ "$z" = "$debug" ] && other=$normal
+      python3 tools/e2e_package.py "$z" --prx-dir build/psp $pk_allow --other "$other" >> "$LOGS/package-e2e.log" 2>&1 ||
+        pk_ok=0
+      timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --zip "$z" --disc fakevn/disc \
+        >> "$LOGS/package-ppsspp.log" 2>&1 || pk_ok=0
+    done
+    pk_why="$pk_what: $(basename "$normal") $(stat -c %s "$normal") B, $(basename "$debug") $(stat -c %s "$debug") B; e2e $(grep -c ': PASS$' "$LOGS/package-e2e.log")/2, PPSSPP boots $(grep -c '^PASS test_zip_install' "$LOGS/package-ppsspp.log")/2"
+  else
+    pk_ok=0; pk_why="package.py failed: build/gate/package.log"
+  fi
+  [ $pk_ok = 1 ] && lane package PASS "$pk_why" || lane package FAIL "$pk_why; build/gate/package-*.log"
+else
+  lane package FAIL "$([ $psp_ok = 1 ] && echo 'no PPSSPPHeadless: build/gate/env.log' || echo 'PSP build failed')"
 fi
 
 [ $fail = 0 ] && echo "GATE: PASS" || echo "GATE: FAIL"

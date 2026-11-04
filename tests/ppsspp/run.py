@@ -6,18 +6,24 @@ boots fakevn's disc folder in PPSSPPHeadless, and checks the files the plugin wr
 PPSSPP figures are emulator figures: these tests check behaviour, never hardware memory or timing.
 
   python3 tests/ppsspp/run.py --ppsspp PATH --prx build/psp/selftest/rubi.prx --disc fakevn/disc [--build selftest]
-      [-k NAME] [--keep DIR]
+      [--probe-prx build/psp/probe/rubi_probe.prx] [-k NAME] [--keep DIR]
+  python3 tests/ppsspp/run.py --ppsspp PATH --zip build/package/Rubi-PSP-0.0.1-debug-standin.zip --disc fakevn/disc
 
---build release runs the tests that do not need the self-test build's extra lines. PPSSPP keeps a plugin loaded even
-when its module_start returns 1, so the tests read module_start's return code from PPSSPP's log instead.
+--build release and --build debug run the tests that do not need the self-test build's extra lines, and --build debug
+the debug build's probe tests too (with --probe-prx, the test module beside it). --zip installs a release zip as a user
+would (extracted into the memory stick's root: SEPLUGINS/rubi/ and PSP/PLUGINS/rubi/plugin.ini), boots fakevn and checks
+its log (in the -debug zip, the probe's lines every 10 s). PPSSPP keeps a plugin loaded even when its module_start
+returns 1, so the tests read module_start's return code from PPSSPP's log instead.
 """
 import argparse
+import json
 import re
 import struct
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 PLUGIN_INI = """[options]
@@ -31,10 +37,14 @@ ALL = true
 """
 
 
+# A stand-in for the dictionary the debug build's read test times: 1,310,728 B, not a dictionary (no VJDICT magic).
+STANDIN_DICT = b"RUBISTND" + bytes(range(256)) * 5120
+
+
 class Run:
-    def __init__(self, home: Path, rc: int, out: str):
+    def __init__(self, home: Path, rc: int, out: str, data: str = "PSP/PLUGINS/rubi"):
         self.home, self.rc, self.out = home, rc, out
-        self.dir = home / ".ppsspp" / "PSP" / "PLUGINS" / "rubi"
+        self.dir = home / ".ppsspp" / data
 
     def text(self, name: str) -> str:
         p = self.dir / name
@@ -64,15 +74,35 @@ def sfo(entries: dict) -> bytes:
     return (head + index + keys).ljust(val_start, b"\0") + vals
 
 
-def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False, param_sfo: bytes = None) -> Run:
+def run_ppsspp(args, home: Path, target: str, timeout_s: int):
+    cmd = [str(args.ppsspp), f"--timeout={timeout_s}", "-l", target]
+    p = subprocess.run(cmd, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_s + 60)
+    return p.returncode, p.stdout.decode("utf-8", "replace")
+
+
+def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False, param_sfo: bytes = None,
+         seconds: int = 0) -> Run:
+    """seed: files for the plugin's folder (text or bytes, names may hold a subdirectory); seconds: fakevn's run time
+    (ms0:/fakevn.ini), 0 for its default (each page once, about 16 s)."""
     home = Path(tempfile.mkdtemp(prefix="rubi-ppsspp-"))
     d = home / ".ppsspp" / "PSP" / "PLUGINS" / "rubi"
     d.mkdir(parents=True)
     shutil.copy(args.prx, d / "rubi.prx")
+    if getattr(args, "probe_prx", None):
+        shutil.copy(args.probe_prx, d / "rubi_probe.prx")
     (d / "plugin.ini").write_text(PLUGIN_INI)
     (d / "config.ini").write_text("enabled = on\n")
     for name, content in seed.items():
-        (d / name).write_text(content)
+        (d / name).parent.mkdir(parents=True, exist_ok=True)
+        if content is None:
+            (d / name).unlink(missing_ok=True)
+        elif isinstance(content, bytes):
+            (d / name).write_bytes(content)
+        else:
+            (d / name).write_text(content)
+    if seconds:
+        (home / ".ppsspp" / "fakevn.ini").write_text(f"seconds = {seconds}\n")
     target = str(Path(args.disc).resolve())
     if param_sfo is not None:  # a copy of the disc folder with another PARAM.SFO
         disc = home / "disc"
@@ -84,10 +114,8 @@ def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False, param_sf
         g.mkdir(parents=True)
         shutil.copy(Path(args.disc).resolve().parent / "EBOOT.PBP", g / "EBOOT.PBP")
         target = str(g / "EBOOT.PBP")
-    cmd = [str(args.ppsspp), f"--timeout={timeout_s}", "-l", target]
-    p = subprocess.run(cmd, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_s + 60)
-    return Run(home, p.returncode, p.stdout.decode("utf-8", "replace"))
+    rc, out = run_ppsspp(args, home, target, timeout_s)
+    return Run(home, rc, out)
 
 
 def boot_fields(line: str) -> dict:
@@ -100,11 +128,78 @@ def check(cond, msg, run: Run):
 
 
 SELFTEST_ONLY = set()
+DEBUG_ONLY = set()
 
 
 def selftest_only(f):
     SELFTEST_ONLY.add(f.__name__)
     return f
+
+
+def debug_only(f):
+    DEBUG_ONLY.add(f.__name__)
+    return f
+
+
+P1 = (0x08000000, 0x08400000)  # PPSSPP's kernel memory, physical: the probe's bench partition there [measured: design §2]
+
+
+def in_p1(hexaddr: str) -> bool:
+    return P1[0] <= (int(hexaddr, 16) & 0x1FFFFFFF) < P1[1]
+
+
+def no_probe(r: Run):
+    """The release build's log has no probe line, and it writes no probe.txt."""
+    log = r.text("log.txt")
+    check(not re.search(r"\] (probe|debug build)", log) and "memprobe 10s" not in log,
+          "the release build must not run the probe or log during play", r)
+    check(not (r.dir / "probe.txt").exists(), "the release build must not write probe.txt", r)
+
+
+def check_probe(r: Run, data: str, dict_size: int, seconds: int):
+    """The debug build's probe under PPSSPP, where P1 is the bench partition: its record, the frame test (both
+    patterns set and the game's framebuffer put back), the read test, the nub, a partition line every 10 s, the test
+    module loaded, started, stopped and unloaded, a thread with its stack there, and the extra pool back to 0."""
+    log = r.text("log.txt")
+    check("debug build: memory probe at start and every 10 s; during play it writes probe.txt" in log,
+          "no debug header line", r)
+    check("probe: run 1, steps skipped 0x000" in log, "the first run skips no step", r)
+    check("probe frame vram (bars side by side): set 0x00000000; the display has 0x04000000 stride 512 format 0" in log,
+          "the VRAM pattern set and shown", r)
+    m = re.search(r"probe frame p1 \(bars stacked\): set 0x00000000; the display has 0x(\w+) stride 512 format 0", log)
+    check(m and in_p1(m.group(1)), "the second pattern from a block in P1 (the bench)", r)
+    check("probe frame: the game's framebuffer put back (0x00000000)" in log, "the game's framebuffer put back", r)
+    if dict_size:
+        off = 1048576 if dict_size >= 2 * 1048576 else 0
+        seq = min(1048576, dict_size - off)
+        check(f"probe read: {data}dict/plaintext.vjdict, {dict_size} B, buffer in p1: {seq} B from {off} in "
+              f"{(seq + 65535) // 65536} reads of 65536 B: " in log, "the sequential read's line", r)
+        check(re.search(r"probe read: 64 random reads of 4096 B: min \d+, mean \d+, p50 \d+, p90 \d+, max \d+ us "
+                        r"\(0 short\)", log), "the random reads' line", r)
+    m = re.search(r"probe nub at rest: (\d+) samples in (\d+) ms", log)
+    check(m and int(m.group(1)) >= 100 and 2900 <= int(m.group(2)) <= 3500, "the nub sampled for 3 s", r)
+    whens = re.findall(r"memprobe (\d+)s: p1 \d+/\d+ p2 \d+/\d+ p4 \d+/\d+ p5 \d+/\d+ p8 \d+/\d+ p9 - p11 -", log)
+    want = [str(s) for s in range(10, min(seconds, 31), 10)]
+    check(whens[:len(want)] == want, f"a partition line every 10 s, flushed every 30 s: {whens}, want {want}", r)
+    m = re.search(r"probe load p1: loaded 0x([0-7]\w{7}): text 0x(\w+), \d+ B text, \d+ B data, 319492 B bss", log)
+    check(m and in_p1(m.group(2)), "the test module loaded, into P1 (PPSSPP ignores mpidtext)", r)
+    check(re.search(r"probe load p1: started 0x[0-7]\w{7} \(module_start 0\)", log), "the test module started", r)
+    m = re.search(r"probe load p1: bss 0x(\w+)-0x(\w+); start thread's stack 0x(\w+)", log)
+    check(m and in_p1(m.group(1)) and int(m.group(2), 16) - int(m.group(1), 16) == 319488,
+          "the test module wrote where its 312 KiB of bss and its start thread are", r)
+    check(re.search(r"probe load p1: stopped 0x00000000 \(module_stop 0\); stop thread's stack 0x\w+", log),
+          "the test module stopped", r)
+    check(re.search(r"probe load p1: unloaded 0x[0-7]\w{7}", log), "the test module unloaded", r)
+    free = {w: int(v) for w, v in re.findall(r"probe load p1, (before|loaded|unloaded): p1 free (\d+)", log)}
+    check(set(free) == {"before", "loaded", "unloaded"} and free["before"] - free["loaded"] >= 319488 and
+          free["unloaded"] == free["before"], f"P1's free size around the load: {free}", r)
+    m = re.search(r"probe thread p1: created 0x[0-7]\w{7}, started 0x00000000, ended 0x00000000; its stack 0x(\w+)", log)
+    check(m and in_p1(m.group(1)), "the thread ran, its stack in P1", r)
+    check(re.search(r"probe stack: RubiMain: ", log), "RubiMain's stack line", r)
+    check("probe ledger: extra pool 0 B now" in log, "the extra pool reads 0 after the probe", r)
+    rec = (r.dir / "probe.txt").read_bytes() if (r.dir / "probe.txt").exists() else b""
+    check(len(rec) == 64 and rec.startswith(b"rubiprobe1 run=1 step=0 skip=0x0 ") and rec.endswith(b"\n"),
+          f"probe.txt: one 64 B record with no step running: {rec!r}", r)
 
 
 def test_normal_start(args):
@@ -126,8 +221,10 @@ def test_normal_start(args):
         check("memprobe 10s p1" in log, "the self-test build should log the probe again after 10 s", r)
         check(re.search(r"RubiMain stack free: (\d+ of 8192 B|not available here \(0x[0-9a-f]{8}\))", log),
               "the self-test build logs RubiMain's free stack", r)
+    elif args.build == "debug":
+        check(re.search(r"memprobe 10s: p1 \d+/\d+", log), "the debug build logs the partitions at 10 s", r)
     else:
-        check("memprobe 10s" not in log, "the release build must not log during play", r)
+        no_probe(r)
     return r
 
 
@@ -137,6 +234,7 @@ def test_safe_after_incomplete(args):
     log, f = r.text("log.txt"), boot_fields(r.text("boot.txt"))
     check("safe start" in log, "no safe-start line", r)
     check("memprobe" not in log and "ledger:" not in log, "a safe start must not probe or allocate", r)
+    check(not (r.dir / "probe.txt").exists(), "a safe start must not run the debug build's probe", r)
     check(f.get("seq") == "8" and f.get("mode") == "1" and f.get("failures") == "1" and f.get("inert") == "1"
           and f.get("stage") == "1", "boot.txt should say seq=8 mode=1 stage=1 failures=1 inert=1", r)
     check(r.start_rc() == 1, f"a safe start's module_start must return 1 (unload), got {r.start_rc()}", r)
@@ -168,6 +266,7 @@ def test_homebrew_inert(args):
     log, f = r.text("log.txt"), boot_fields(r.text("boot.txt"))
     check("game none" in log and "no disc ID" in log, "no 'no disc ID' line", r)
     check("memprobe" not in log and "ledger:" not in log, "an inert start must not probe or allocate", r)
+    check(not (r.dir / "probe.txt").exists(), "an inert start must not run the debug build's probe", r)
     check(f.get("inert") == "1" and f.get("mode") == "0", "boot.txt should say mode=0 inert=1", r)
     check(r.start_rc() == 1, f"module_start must return 1, got {r.start_rc()}", r)
     return r
@@ -222,6 +321,79 @@ def test_record_in_place(args):
     return r
 
 
+@debug_only
+def test_debug_probe(args):
+    """The debug build's probe with the test module and a stand-in dictionary, in a 40 s game: every line it logs."""
+    r = boot(args, {"dict/plaintext.vjdict": STANDIN_DICT}, seconds=40)
+    check(r.start_rc() == 0, f"module_start should return 0, got {r.start_rc()}", r)
+    check_probe(r, "ms0:/PSP/PLUGINS/rubi/", len(STANDIN_DICT), 40)
+    return r
+
+
+@debug_only
+def test_debug_skips_unfinished_step(args):
+    """A step the last run left unfinished (probe.txt) is skipped from then on; the others still run."""
+    r = boot(args, {"probe.txt": b"rubiprobe1 run=4 step=4 skip=0x0".ljust(63) + b"\n"})  # step 4: load p1
+    log = r.text("log.txt")
+    check("probe: the last run did not finish step load p1: it is skipped from now on" in log,
+          "the unfinished step is named", r)
+    check("probe load p1: skipped: it did not finish in an earlier run" in log and "probe load p1: loaded" not in log,
+          "the unfinished step is skipped", r)
+    check("probe thread p1: created" in log and "probe frame p1" in log and "probe nub at rest" in log,
+          "the other steps still run", r)
+    rec = (r.dir / "probe.txt").read_bytes()
+    check(len(rec) == 64 and rec.startswith(b"rubiprobe1 run=5 step=0 skip=0x10 "), f"probe.txt: {rec!r}", r)
+    return r
+
+
+@debug_only
+def test_debug_without_dict_or_module(args):
+    """Without the dictionary or the test module the probe says so, still runs its other steps and gives back all."""
+    r = boot(args, {"rubi_probe.prx": None})
+    log = r.text("log.txt")
+    check("probe read: ms0:/PSP/PLUGINS/rubi/dict/plaintext.vjdict: cannot open it" in log, "no dictionary: said", r)
+    check("probe load p1: ms0:/PSP/PLUGINS/rubi/rubi_probe.prx is missing" in log, "no test module: said", r)
+    check("probe thread p1: created" in log and "probe ledger: extra pool 0 B now" in log, "the rest runs", r)
+    check(boot_fields(r.text("boot.txt")).get("stage") == "4", "the start completes", r)
+    return r
+
+
+def safe_extract(z: zipfile.ZipFile, dest: Path):
+    for name in z.namelist():
+        if name.startswith("/") or ".." in Path(name).parts:
+            raise AssertionError(f"unsafe path in the zip: {name}")
+    z.extractall(dest)
+
+
+def test_zip_install(args):
+    """The release zip as a user installs it: extracted into the memory stick's root, so PSP/PLUGINS/rubi/plugin.ini
+    points PPSSPP at SEPLUGINS/rubi/rubi.prx and the data directory is SEPLUGINS/rubi/. fakevn boots, the plugin
+    writes its log there; the -debug zip runs the probe (its lines every 10 s) on the zip's own dictionary."""
+    home = Path(tempfile.mkdtemp(prefix="rubi-zip-"))
+    ms = home / ".ppsspp"
+    ms.mkdir()
+    with zipfile.ZipFile(args.zip) as z:
+        safe_extract(z, ms)
+        manifest = json.loads(z.read("MANIFEST.json"))
+    debug = manifest["variant"] == "debug"
+    seconds = 40 if debug else 0
+    if seconds:
+        (ms / "fakevn.ini").write_text(f"seconds = {seconds}\n")
+    rc, out = run_ppsspp(args, home, str(Path(args.disc).resolve()), 60)
+    r = Run(home, rc, out, data="SEPLUGINS/rubi")
+    log = r.text("log.txt")
+    check(f"Rubi for PSP {manifest['version']} ({'debug' if debug else 'release'}) started: game FAKE00001, platform "
+          f"PPSSPP, data ms0:/SEPLUGINS/rubi/" in log, "the zip's plugin starts with SEPLUGINS/rubi/ as its data", r)
+    check(r.start_rc() == 0, f"module_start should return 0, got {r.start_rc()}", r)
+    check(boot_fields(r.text("boot.txt")).get("stage") == "4", "boot.txt should say stage=4", r)
+    check(not (ms / "PSP" / "PLUGINS" / "rubi" / "log.txt").exists(), "nothing is written beside plugin.ini", r)
+    if debug:
+        check_probe(r, "ms0:/SEPLUGINS/rubi/", (r.dir / "dict" / "plaintext.vjdict").stat().st_size, seconds)
+    else:
+        no_probe(r)
+    return r
+
+
 def test_log_rotation(args):
     """A log.txt over 64 KiB becomes log.old.txt at start; the new log.txt has this start's lines."""
     r = boot(args, {"log.txt": "old line\n" * 8000})
@@ -232,23 +404,30 @@ def test_log_rotation(args):
 
 TESTS = [test_normal_start, test_safe_after_incomplete, test_normal_after_safe, test_sticky_safe, test_homebrew_inert,
          test_disc_id_fallback, test_disc_id_from_sfo, test_reset_with_l_r, test_hold_l, test_record_in_place,
-         test_log_rotation]
+         test_log_rotation, test_debug_probe, test_debug_skips_unfinished_step, test_debug_without_dict_or_module]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ppsspp", required=True, type=Path)
-    ap.add_argument("--prx", required=True, type=Path)
+    ap.add_argument("--prx", type=Path, help="the build to test (not with --zip)")
+    ap.add_argument("--probe-prx", type=Path, help="the debug build's test module, rubi_probe.prx")
+    ap.add_argument("--zip", type=Path, help="test a release zip, installed as a user would")
     ap.add_argument("--disc", required=True, type=Path)
-    ap.add_argument("--build", choices=["selftest", "release"], default="selftest")
+    ap.add_argument("--build", choices=["selftest", "release", "debug"], default="selftest")
     ap.add_argument("-k", default="")
     ap.add_argument("--keep", type=Path, help="copy each test's plugin folder here")
     args = ap.parse_args()
+    if not args.zip and not args.prx:
+        ap.error("--prx or --zip is required")
+    tests, label = ([test_zip_install], f"zip {args.zip.name}") if args.zip else (TESTS, args.build)
     failed = ran = 0
-    for t in TESTS:
+    for t in tests:
         if args.k and args.k not in t.__name__:
             continue
-        if args.build != "selftest" and t.__name__ in SELFTEST_ONLY:
+        if not args.zip and args.build != "selftest" and t.__name__ in SELFTEST_ONLY:
+            continue
+        if not args.zip and args.build != "debug" and t.__name__ in DEBUG_ONLY:
             continue
         ran += 1
         try:
@@ -260,7 +439,7 @@ def main():
         except Exception as e:  # noqa: BLE001 - report every failure, then fail the run
             failed += 1
             print(f"FAIL {t.__name__}: {e}")
-    print(f"ppsspp {args.build}: {ran - failed} passed, {failed} failed")
+    print(f"ppsspp {label}: {ran - failed} passed, {failed} failed")
     sys.exit(1 if failed or ran == 0 else 0)
 
 

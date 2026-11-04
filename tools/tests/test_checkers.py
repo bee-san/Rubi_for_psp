@@ -107,6 +107,29 @@ def main() -> int:
     expect(r.returncode == 1 and "compat/x.o: references sceKernelAllocPartitionMemory" in r.stdout
            and "libpspsdk.a(y.o): an archive member that is not an import stub" in r.stdout
            and "libpspkernel.a(y.o)" not in r.stdout, "the link map check", r.stdout + r.stderr)
+    # the debug probe's phase of the extra pool: it is counted, and one larger than an open becomes the worst case
+    probe = edit("#define RUBI_BUDGET_XP_READ_BUF (64u * RUBI_KIB)", "#define RUBI_BUDGET_XP_READ_BUF (2048u * RUBI_KIB)")
+    r = ledger(tree(probe, {}))
+    expect(r.returncode == 1 and "RUBI_WORST_EXTRA is 2410827, but its items add up to 2,740,224 B" in r.stdout
+           and "RUBI_CHECK_PROBE_WITHIN_OPEN is" in r.stdout, "a probe phase larger than an open fails", r.stdout)
+    r = ledger(tree(BUDGET, {"plugin/mem.c": 'static const RubiLedgerItem items[] = {{"p", RUBI_POOL_EXTRA, RUBI_BUDGET_XP_FRAME},'
+                                             ' {"q", RUBI_POOL_KERNEL, RUBI_BUDGET_XP_MODULE}};\n'}))
+    expect(r.returncode == 1 and "'q' (RUBI_POOL_KERNEL) has budget 'RUBI_BUDGET_XP_MODULE'" in r.stdout
+           and "'p'" not in r.stdout, "an XP row backs an extra item, never a kernel one", r.stdout)
+    # a built module over its declared size: the probe module's row, its symbols from a stand-in nm (40,000 B to _end)
+    t = Path(tempfile.mkdtemp(prefix="rubi-mod-"))
+    (t / "m.elf").write_bytes(b"\x7fELF")
+    (t / "nm").write_text("#!/bin/sh\necho '00000000 A __executable_start'\necho '00009c40 B _end'\n")
+    (t / "nm").chmod(0o755)
+    small = edit("#define RUBI_BUDGET_XP_MODULE (320u * RUBI_KIB)", "#define RUBI_BUDGET_XP_MODULE (16u * RUBI_KIB)")
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "check_ledger.py"), "--root", str(tree(small, {})),
+                        "--module", f"probe={t / 'm.elf'}", "--nm", str(t / "nm")], capture_output=True, text=True)
+    expect(r.returncode == 1 and "module probe" in r.stdout and "needs 40,192 B, more than its declared 16,384 B"
+           in r.stdout, "a module over its declared size fails", r.stdout + r.stderr)
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "check_ledger.py"), "--module", f"probe={t / 'm.elf'}",
+                        "--nm", str(t / "nm")], capture_output=True, text=True)
+    expect(r.returncode == 0 and "probe" in r.stdout and "40,192 B" in r.stdout, "a module within its declared size passes",
+           r.stdout + r.stderr)
     # the stack chains (tools/check_psp.py): a missing entry, a chain over its limit, recursion, an unlisted indirect call
     sys.path.insert(0, str(ROOT / "tools"))
     import check_psp  # noqa: E402
@@ -132,9 +155,13 @@ def main() -> int:
     errs, _ = check_psp.check_entries(["ind=8192"], [ci], budget)
     expect(any("indirect call" in e for e in errs), "an unlisted indirect call fails", str(errs))
     src = Path(tempfile.mkdtemp(prefix="rubi-src-"))
-    (src / "m.c").write_text('th = rubi_thread_create(RUBI_ITEM_X, "RubiX", rubi_x_main, 0x77, RUBI_STACK_RESIDENT);\n')
+    (src / "m.c").write_text('th = rubi_thread_create(RUBI_ITEM_X, "RubiX", rubi_x_main, 0x77, RUBI_STACK_RESIDENT);\n'
+                             'th = rubi_thread_create_in(RUBI_ITEM_Y, "RubiY", y_main, PRIO, RUBI_STACK_PROBE_THREAD, pid);\n'
+                             'SceUID rubi_thread_create_in(int item, const char *name, SceKernelThreadEntry e, int p, int s, int d)\n')
     got = check_psp.entries_from_source(src)
     expect("rubi_x_main=RUBI_STACK_RESIDENT" in got and "module_stop=4096" in got, "entries from the code", str(got))
+    expect("y_main=RUBI_STACK_PROBE_THREAD" in got and len(got) == 4, "rubi_thread_create_in's entry, not its definition",
+           str(got))
     print("checkers: " + ("FAIL" if fails else "PASS"))
     return 1 if fails else 0
 

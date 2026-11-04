@@ -8,3 +8,8 @@
 #include "../core/bootrec.c"
 #include "../core/start.c"
 #include "../third_party/Rubi_for_vita/core/boot_guard.c"
+#ifdef RUBI_DEBUG
+/* the memory probe's rules and statistics (plugin/debug/dprobe.c) */
+#include "../core/partition.c"
+#include "../core/dprobe.c"
+#endif

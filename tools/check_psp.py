@@ -33,13 +33,15 @@ ALLOWED = {
     },
 }
 ALLOWED["ui"] = ALLOWED["resident"]
+ALLOWED["probe"] = ALLOWED["resident"]  # the debug build's test module (probe/)
 NEWLIB = {"malloc", "_malloc_r", "free", "_free_r", "printf", "_printf_r", "sprintf", "fopen", "_sbrk", "sbrk",
           "_sbrk_r", "__sinit", "_impure_ptr"}
-FRAME_MAX = {"resident": 1024, "ui": 4096}
+FRAME_MAX = {"resident": 1024, "ui": 4096, "probe": 1024}
 FIRMWARE_ALLOWANCE = 2048  # [estimate], design §14
 MODULE_STOP_STACK = 4096   # the firmware's default for a kernel module's stop thread [cited: uOFW modulemgr.c:1260]
-THREAD_CREATE = re.compile(r"rubi_thread_create\s*\(\s*[A-Z0-9_]+\s*,\s*\"[^\"]*\"\s*,\s*([A-Za-z_]\w*)\s*,\s*"
-                           r"[^,]+,\s*([A-Za-z0-9_]+)\s*\)")
+# rubi_thread_create(item, "name", entry, prio, stack) and rubi_thread_create_in(..., stack, pid)
+THREAD_CREATE = re.compile(r"rubi_thread_create(?:_in)?\s*\(\s*[A-Z0-9_]+\s*,\s*\"[^\"]*\"\s*,\s*([A-Za-z_]\w*)\s*,\s*"
+                           r"[^,]+,\s*([A-Za-z0-9_]+)\s*(?:,[^,)]+)?\)")
 # The syslib exports the module manager reads (NIDs: the first 4 bytes of SHA-1 of the name, little-endian). A link
 # with --gc-sections drops them.
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
@@ -50,6 +52,11 @@ SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_in
 INDIRECT = {
     "rubi_probe": ["query", "total_free", "max_free", "line"],
     "rubi_probe_is_ppsspp": ["query"],
+    # the debug build's probe (core/partition.c, plugin/debug/dprobe.c), through plugin/probe.c's ops
+    "rubi_probe_compact": ["query", "total_free", "max_free"],
+    "rubi_partition_check": ["query"],
+    "query_parts": ["query"],
+    "free_line": ["total_free", "max_free"],
 }
 
 NODE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"]*)"')

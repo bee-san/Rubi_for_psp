@@ -31,9 +31,10 @@ The gate is one command in your clone, on the exact head you merge, rebased on `
 bash tools/gate.sh            # GATE: PASS or GATE: FAIL, one line per lane; logs in build/gate/
 ```
 
-Lanes: `host` (ctest, gcc and clang, ASan/UBSan), `psp` (the release and self-test PRX builds, with the page,
-import and stack gates), `ledger` (`tools/check_ledger.py`), `ppsspp` (the PPSSPP-headless tests against
-`fakevn`). The first run fetches the pinned pspdev and builds PPSSPPHeadless (`tools/fetch_pspdev.sh`,
+Lanes: `host` (ctest, gcc and clang, ASan/UBSan), `psp` (the release, self-test and debug PRX builds and the debug
+build's test module, with the page, import and stack gates), `ledger` (`tools/check_ledger.py`), `ppsspp` (the
+PPSSPP-headless tests against `fakevn`), `package` (both release zips with stand-in assets, `tools/e2e_package.py`,
+each zip booted in PPSSPP; `--assets` packages the real ones). The first run fetches the pinned pspdev and builds PPSSPPHeadless (`tools/fetch_pspdev.sh`,
 `tools/build_ppsspp.sh`; `RUBI_TOOLS` moves their cache, default `~/.cache/rubi-psp-tools`). On the fleet box
 run it under a gate lock, at most 8 jobs: `flock /local/home/skerraut/herd-vita-ocr/locks/gate-N.lock bash tools/gate.sh`.
 

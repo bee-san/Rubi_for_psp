@@ -885,7 +885,9 @@ Some of Rubi's core headers include Vita SDK headers through `config.h` → `vjo
 - **`fakevn`**: a homebrew EBOOT in this repo, a disc folder with the ID `FAKE00001`, that shows Japanese pages:
   it keeps the shown page in a static buffer and passes each line to a text function in `a0`, so the catalogue's
   `FAKE00001` profiles exercise both capture paths. OCR on it checks parity with the host runtime, never accuracy.
-- **The gate** (`tools/gate.sh`): submodules, host, psp, ledger and ppsspp lanes; `GATE: PASS` or `FAIL`. It is the
+- **The gate** (`tools/gate.sh`): submodules, host, psp, ledger, ppsspp and package lanes (the package lane: both
+  release zips with small stand-in assets, checked file by file and booted in PPSSPP, `docs/testing.md`);
+  `GATE: PASS` or `FAIL`. It is the
   merge gate (GitHub Actions do not run on this private repository [cited: fleet rules 2026-10-13 08:35Z]);
   `.github/workflows/ci.yml` runs the same lanes for when they do.
 - **What PPSSPP cannot show** (each has a hardware check in §17): the CFW paths (the start-module handler,
@@ -910,9 +912,12 @@ sha256-checked), `PSP/PLUGINS/rubi/plugin.ini` for PPSSPP (without `memory =`, w
   `SEPLUGINS/PLUGINS.TXT`: a path without a device is resolved against the file's own folder, so the same line works
   on `ms0:` and on a Go's `ef0:` [cited: ARK-4 `plugin.c:357-363`] (or a title ID instead of `game`; `game` also matches
   homebrew, where Rubi stays inert).
-- **PRO / ME / LME:** add `ms0:/seplugins/rubi/rubi.prx 1` to `seplugins/game.txt` (`ef0:/seplugins/…` on a Go); the
-  package helper checks whether their loaders accept a relative path.
-- **PPSSPP:** copy `rubi/` to `PSP/PLUGINS/rubi/` with the `plugin.ini` from the zip.
+- **PRO / ME / LME:** add `ms0:/seplugins/rubi/rubi.prx 1` to `seplugins/game.txt` (`ef0:/seplugins/…` on a Go):
+  PRO-C passes each line's path to the module loader as it is, so a relative path does not work there [cited: procfw
+  ebc1108 `SystemControl/plugins.c`]; ME/LME are closed source and their guides give the same full path.
+- **PPSSPP:** extract the whole zip into PPSSPP's memory stick folder: its `PSP/PLUGINS/rubi/plugin.ini` names
+  `../../../SEPLUGINS/rubi/rubi.prx`, which PPSSPP resolves from `PSP/PLUGINS/rubi/`, so one copy of the files serves
+  both [measured: PPSSPPHeadless 1.20.4, `tests/ppsspp/run.py --zip`].
 
 The data directory is the directory of `rubi.prx`, from the path the CFW passes to `module_start`; without one
 (PPSSPP) it is the first of `ms0:/PSP/PLUGINS/rubi/`, `ms0:/SEPLUGINS/rubi/`, `ef0:/SEPLUGINS/rubi/` that holds
@@ -959,7 +964,8 @@ first captured line, with no game data committed. The farm titles themselves are
 
 ## 17. Measurements and targets for the hardware test
 
-The first test request (the memory probe build, then the first usable build) asks for:
+The first test request (the memory probe build, then the first usable build) asks for the items below; the probe
+build's steps are `docs/test-requests/release-probe.md`, its code `plugin/debug/dprobe.c`:
 
 1. Every existing partition's size and free and largest block (only those `sceKernelQueryMemoryPartitionInfo`
    reports) at game start, at each open and every 10 s, in at least two games (one ISO or UMD, one PSN), on ARK-4 and
