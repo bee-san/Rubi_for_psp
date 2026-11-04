@@ -678,8 +678,12 @@ static void test_faults(void)
             CHECK(rubi_dict_missing(&d, name, sizeof(name)) == -1 && !rubi_dict_entries(&d) && !rubi_dict_platform(&d));
             body.len = 0;
             body.n_spans = 0;
+            /* a warning in cfg: the closed d must not read cfg any more (dict.h: valid until the close) */
+            cfg.n_warnings = 1;
+            snprintf(cfg.warnings[0], sizeof(cfg.warnings[0]), "x");
             rubi_dict_body(&d, &body, &st);
             CHECK(body.len == 0);
+            cfg.n_warnings = 0;
             {
                 /* the readings on a closed dictionary: refused, nothing read */
                 static uint64_t store[8192 / 8];

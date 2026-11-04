@@ -6,7 +6,7 @@
  *     uses the return value (core/arena.c vjo_arena_zalloc returns memset's: NULL under PPSSPP);
  *   - strchr and strrchr: PPSSPP's search for the string itself from the character's value as an offset
  *     (str.find(str, c)) [cited: same, :971-993].
- * The other ones the core calls (memcpy, memcmp, strlen, strcmp, strncmp, strstr, strcpy) are the kernel's, which
+ * The other ones the dictionary module imports (memcpy, memcmp, strlen, strcmp, strstr, strcpy) are the kernel's, which
  * PPSSPP emulates as the C library does [cited: same, :669-722, :901-922].
  *
  * These are written so that GCC does not turn their loops into calls of themselves (NO_LOOP_TO_CALL).
