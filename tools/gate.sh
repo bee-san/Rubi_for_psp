@@ -96,6 +96,14 @@ else
     psp_ok=0; psp_why="the dictionary's module failed: build/gate/psp-dicttest.log"
   fi
   make -C ui/dicttest clean > /dev/null 2>&1
+  # the overlay's libraries alone, as rubi_ui.prx links them (ui/libcheck: never installed)
+  if make -C ui/libcheck clean > /dev/null 2>&1 && make -C ui/libcheck -j "$JOBS" > "$LOGS/psp-uilibs.log" 2>&1; then
+    python3 tools/check_ledger.py --map uilibs=ui/libcheck/rubi_ui_libs.map > "$LOGS/ledger-map-uilibs.log" 2>&1
+    keep uilibs ui/libcheck rubi_ui_libs || { psp_ok=0; psp_why="keeping the UI libraries' module failed"; }
+  else
+    psp_ok=0; psp_why="the UI libraries' module failed: build/gate/psp-uilibs.log"
+  fi
+  make -C ui/libcheck clean > /dev/null 2>&1
   if [ $psp_ok = 1 ]; then
     make -C fakevn -j "$JOBS" > "$LOGS/fakevn.log" 2>&1 || { psp_ok=0; psp_why="fakevn failed: build/gate/fakevn.log"; }
   fi
@@ -112,9 +120,13 @@ else
     python3 tools/check_psp.py --module ui build/psp/dicttest/rubi_dicttest.elf --su build/psp/dicttest/su \
       --entry module_start=RUBI_STACK_UI --entry rubi_dict_lookup=RUBI_STACK_UI --entry rubi_readings_step=RUBI_STACK_UI \
       >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
+    # the overlay's libraries as the UI module links them: the kernel's libc only, no frame over 4 KiB, the deepest chain
+    python3 tools/check_psp.py --module ui build/psp/uilibs/rubi_ui_libs.elf --su build/psp/uilibs/su \
+      --entry module_start=RUBI_STACK_UI >> "$LOGS/psp-checks.log" 2>&1 ||
+      { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
   fi
   size() { stat -c %s "build/psp/$1/$2.prx"; }
-  [ $psp_ok = 1 ] && psp_why="release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B, probe module $(size probe rubi_probe) B, dictionary module $(size dicttest rubi_dicttest) B; imports, exports, newlib, frames, chains ok"
+  [ $psp_ok = 1 ] && psp_why="release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B, probe module $(size probe rubi_probe) B, dictionary module $(size dicttest rubi_dicttest) B, UI libraries module $(size uilibs rubi_ui_libs) B; imports, exports, newlib, frames, chains ok"
 fi
 [ $psp_ok = 1 ] && lane psp PASS "$psp_why" || lane psp FAIL "$psp_why"
 
@@ -123,12 +135,12 @@ mods=()
 if [ $psp_ok = 1 ]; then
   for v in $BUILDS; do mods+=(--module resident=build/psp/$v/rubi.elf --objects resident=build/psp/$v/obj); done
   mods+=(--module probe=build/psp/probe/rubi_probe.elf --objects probe=build/psp/probe/obj)
-  mods+=(--objects dicttest=build/psp/dicttest/obj)
+  mods+=(--objects dicttest=build/psp/dicttest/obj --objects uilibs=build/psp/uilibs/obj)
 fi
 maps_ok=1
-for v in $BUILDS probe dicttest; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
+for v in $BUILDS probe dicttest uilibs; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
 if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ] && [ $maps_ok = 1 ]; then
-  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 3 builds and the test module within budget; their objects, the dictionary module's and their archive members allocate only in mem.o"
+  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 3 builds and the test module within budget; their objects, the dictionary module's, the UI libraries' and their archive members allocate only in mem.o"
 else
   lane ledger FAIL "build/gate/ledger.log$([ $maps_ok = 1 ] || echo ', ledger-map-*.log')$([ $psp_ok = 1 ] || echo '; modules not built')"
 fi

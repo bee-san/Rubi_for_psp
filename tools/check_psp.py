@@ -81,6 +81,11 @@ INDIRECT = {
     "vjo_furigana_rubies": ["furigana.c:kuru", "furigana.c:ii", "furigana.c:yuku"],
     # the dictionary's self-test (ui/dict_selftest.c): its log callback, ui/dicttest/main.c's
     "dict_selftest.c:say": ["log_line"],
+    # Rubi for Vita's core/text_rows.c asks the layout for a character's position (VjoTextRows.position): the
+    # overlay's ui/layout.c rubi_text_position. Its query is static: by its file, as ui/overlay_shared.c includes it
+    # (the lib-only module) or compiled on its own
+    "overlay_shared.c:query": ["rubi_text_position"],
+    "text_rows.c:query": ["rubi_text_position"],
 }
 # Recursion the code bounds itself, by the function's .ci title suffix: how many calls of itself may nest inside its
 # first one. Any other recursion fails the chain check.
