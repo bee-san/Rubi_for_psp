@@ -82,9 +82,10 @@ def run_ppsspp(args, home: Path, target: str, timeout_s: int):
 
 
 def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False, param_sfo: bytes = None,
-         seconds: int = 0) -> Run:
+         seconds: int = 0, setup=None) -> Run:
     """seed: files for the plugin's folder (text or bytes, names may hold a subdirectory); seconds: fakevn's run time
-    (ms0:/fakevn.ini), 0 for its default (each page once, about 16 s)."""
+    (ms0:/fakevn.ini), 0 for its default (each page once, about 16 s); setup: setup(home, the plugin's folder) adds
+    more files or plugins (tests/ppsspp/dict.py)."""
     home = Path(tempfile.mkdtemp(prefix="rubi-ppsspp-"))
     d = home / ".ppsspp" / "PSP" / "PLUGINS" / "rubi"
     d.mkdir(parents=True)
@@ -103,6 +104,8 @@ def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False, param_sf
             (d / name).write_text(content)
     if seconds:
         (home / ".ppsspp" / "fakevn.ini").write_text(f"seconds = {seconds}\n")
+    if setup:  # more files or plugins (tests/ppsspp/dict.py)
+        setup(home, d)
     target = str(Path(args.disc).resolve())
     if param_sfo is not None:  # a copy of the disc folder with another PARAM.SFO
         disc = home / "disc"

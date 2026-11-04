@@ -88,6 +88,14 @@ else
     psp_ok=0; psp_why="the test module failed: build/gate/psp-probe.log"
   fi
   make -C probe clean > /dev/null 2>&1
+  # the dictionary's self-test module (ui/dicttest: the UI module's dictionary objects, ui/dict.mk; never released)
+  if make -C ui/dicttest clean > /dev/null 2>&1 && make -C ui/dicttest -j "$JOBS" > "$LOGS/psp-dicttest.log" 2>&1; then
+    python3 tools/check_ledger.py --map dicttest=ui/dicttest/rubi_dicttest.map > "$LOGS/ledger-map-dicttest.log" 2>&1
+    keep dicttest ui/dicttest rubi_dicttest || { psp_ok=0; psp_why="keeping the dictionary's module failed"; }
+  else
+    psp_ok=0; psp_why="the dictionary's module failed: build/gate/psp-dicttest.log"
+  fi
+  make -C ui/dicttest clean > /dev/null 2>&1
   if [ $psp_ok = 1 ]; then
     make -C fakevn -j "$JOBS" > "$LOGS/fakevn.log" 2>&1 || { psp_ok=0; psp_why="fakevn failed: build/gate/fakevn.log"; }
   fi
@@ -100,9 +108,13 @@ else
     python3 tools/check_psp.py --module probe build/psp/probe/rubi_probe.elf --su build/psp/probe/su \
       --entry module_start=RUBI_BUDGET_XP_START_STACK --entry module_stop=RUBI_BUDGET_XP_START_STACK \
       >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
+    # the dictionary's code as the UI module links it: its imports, frames and chains in RubiUi's stack
+    python3 tools/check_psp.py --module ui build/psp/dicttest/rubi_dicttest.elf --su build/psp/dicttest/su \
+      --entry module_start=RUBI_STACK_UI --entry rubi_dict_lookup=RUBI_STACK_UI --entry rubi_readings_step=RUBI_STACK_UI \
+      >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
   fi
   size() { stat -c %s "build/psp/$1/$2.prx"; }
-  [ $psp_ok = 1 ] && psp_why="release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B, probe module $(size probe rubi_probe) B; imports, exports, newlib, frames, chains ok"
+  [ $psp_ok = 1 ] && psp_why="release $(size release rubi) B, selftest $(size selftest rubi) B, debug $(size debug rubi) B, probe module $(size probe rubi_probe) B, dictionary module $(size dicttest rubi_dicttest) B; imports, exports, newlib, frames, chains ok"
 fi
 [ $psp_ok = 1 ] && lane psp PASS "$psp_why" || lane psp FAIL "$psp_why"
 
@@ -111,11 +123,12 @@ mods=()
 if [ $psp_ok = 1 ]; then
   for v in $BUILDS; do mods+=(--module resident=build/psp/$v/rubi.elf --objects resident=build/psp/$v/obj); done
   mods+=(--module probe=build/psp/probe/rubi_probe.elf --objects probe=build/psp/probe/obj)
+  mods+=(--objects dicttest=build/psp/dicttest/obj)
 fi
 maps_ok=1
-for v in $BUILDS probe; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
+for v in $BUILDS probe dicttest; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
 if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ] && [ $maps_ok = 1 ]; then
-  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 3 builds and the test module within budget; their objects and archive members allocate only in mem.o"
+  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 3 builds and the test module within budget; their objects, the dictionary module's and their archive members allocate only in mem.o"
 else
   lane ledger FAIL "build/gate/ledger.log$([ $maps_ok = 1 ] || echo ', ledger-map-*.log')$([ $psp_ok = 1 ] || echo '; modules not built')"
 fi
@@ -131,6 +144,13 @@ if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
       pp_ok=0; pp_detail+=("$v: $(grep -c '^FAIL' "$LOGS/ppsspp-$v.log") failed, build/gate/ppsspp-$v.log")
     fi
   done
+  # the dictionary on the PSP side (ui/dicttest beside the self-test rubi.prx), against the host's expectations
+  if timeout 900 python3 tests/ppsspp/dict.py --ppsspp "$PPSSPP" --prx build/psp/selftest/rubi.prx --disc fakevn/disc \
+       --dicttest build/psp/dicttest/rubi_dicttest.prx > "$LOGS/ppsspp-dict.log" 2>&1; then
+    pp_detail+=("$(grep '^PASS test_dict_lookups' "$LOGS/ppsspp-dict.log" | sed 's/^PASS test_dict_lookups: //')")
+  else
+    pp_ok=0; pp_detail+=("dict: failed, build/gate/ppsspp-dict.log")
+  fi
   [ $pp_ok = 1 ] && lane ppsspp PASS "${pp_detail[*]}" || lane ppsspp FAIL "${pp_detail[*]}"
 else
   lane ppsspp FAIL "$([ -n "$PPSSPP" ] && echo 'PSP build failed' || echo 'no PPSSPPHeadless: build/gate/env.log')"

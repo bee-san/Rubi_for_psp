@@ -65,7 +65,10 @@
 #define RUBI_BUDGET_XB_FRAME_BACKUP (RUBI_SCREEN_W * RUBI_SCREEN_H * 4u)   /* 8888; 522,240 B */
 #define RUBI_BUDGET_XB_FONT (320u * RUBI_KIB)         /* rubi.rfnt: 16 px CP932 set + index + 12/8 px sets [estimate] */
 #define RUBI_BUDGET_XB_TEXT (32u * RUBI_KIB)          /* the page, its readings, layout spans [estimate] */
-#define RUBI_BUDGET_XB_DICT_ARENA (64u * RUBI_KIB)    /* Rubi's lookup arena [cited: docs/local-dictionaries.md] */
+/* Rubi's lookup arena with its session [cited: Rubi docs/local-dictionaries.md, shell/worker.c mem_alloc]: on the PSP the
+ * session 6,784 B and the largest lookup 55,838 B (core/local_dict.c SessionLookupFits) [measured: psp-gcc sizeof],
+ * 38,680 B at most on Rubi's 56 lookup cases with both dictionaries [measured: PPSSPP, docs/dictionary.md] */
+#define RUBI_BUDGET_XB_DICT_ARENA (64u * RUBI_KIB)
 #define RUBI_WORST_EXTRA_BASE (RUBI_BUDGET_XB_UI_MODULE + RUBI_BUDGET_XB_UI_START_STACK + RUBI_BUDGET_XB_UI_STACK + \
                                RUBI_BUDGET_XB_FRAME_BACKUP + RUBI_BUDGET_XB_FONT + RUBI_BUDGET_XB_TEXT + \
                                RUBI_BUDGET_XB_DICT_ARENA)
@@ -78,7 +81,9 @@
 #define RUBI_WORST_EXTRA_OCR (RUBI_BUDGET_XO_MODEL + RUBI_BUDGET_XO_ARENA + RUBI_BUDGET_XO_CTX + \
                               RUBI_BUDGET_XO_GREY + RUBI_BUDGET_XO_LINES)
 /* the reading jobs */
-#define RUBI_BUDGET_XR_READINGS 196608u               /* VJO_READINGS_SCRATCH [cited: Rubi core/sentence_reading.h:44] */
+/* VJO_READINGS_SCRATCH [cited: Rubi core/sentence_reading.h:44]; 93,712 B at most over Rubi's 3,000 test lines in
+ * pages [measured: host], 92,936 B over 20 pages [measured: PPSSPP] (docs/dictionary.md) */
+#define RUBI_BUDGET_XR_READINGS 196608u
 #define RUBI_BUDGET_XR_ANKI_ARENA 90112u              /* Rubi's card arena [cited: Rubi docs/memory-ledger.md] */
 #define RUBI_BUDGET_XR_ANKI_JPEG (128u * RUBI_KIB)    /* a 480 x 272 baseline JPEG and encoder state [estimate] */
 #define RUBI_BUDGET_XR_HISTORY (40u * RUBI_KIB)       /* a visit's 16 KiB + 24 KiB of history.csv [cited: Rubi docs] */
