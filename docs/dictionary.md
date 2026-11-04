@@ -21,8 +21,8 @@ on a PSP.
 
 **Sizes** [measured: `psp-size` of the gate's objects, psp-gcc 15.2 `-Os`, text + data; no bss]: Rubi's files 64,086 B
 (local_dict 28,518, sentence_reading 17,482, styled 4,491, client 4,099, furigana 2,632, entries 2,312, utf 1,884, arena
-1,068, textjoin 1,060, textfilter 540) and ours 11,172 B (dict 3,725, readings 3,199, libc_psp 3,144, dict_io 1,104):
-75,258 B, 23.0 % of `RUBI_BUDGET_XB_UI_MODULE` (327,680 B). The self-test adds 4,457 B (dict_selftest) to self-test
+1,068, textjoin 1,060, textfilter 540) and ours 11,368 B (dict 3,865, readings 3,255, libc_psp 3,144, dict_io 1,104):
+75,454 B, 23.0 % of `RUBI_BUDGET_XB_UI_MODULE` (327,680 B). The self-test adds 4,457 B (dict_selftest) to self-test
 builds only. Against the budget row's own list: `client.c`, `entries.c`, `textjoin.c` and `textfilter.c` (8,011 B) are
 needed and not in it; `textnorm.c` (2,636 B) is not the dictionary's.
 
@@ -44,12 +44,21 @@ code the PSP runs.
 
 ### `libc_psp.c`: what the kernel's library lacks, and what PPSSPP gets wrong
 
-The kernel modules link no C library (`USE_KERNEL_LIBS`). Rubi's `core/port.h` calls `snprintf` and `vsnprintf`; the
-kernel's SysclibForKernel has an `snprintf` but no `vsnprintf`, and PPSSPP's `snprintf` "doesn't yet obey the limit
-parameter" [cited: PPSSPP 1.20.4 `Core/HLE/sceKernelInterrupt.cpp:724`]. PPSSPP 1.20.4's SysclibForKernel also has no
-`memchr`, returns 0 from `memset` and `memmove` (GCC uses the return value: Rubi's `vjo_arena_zalloc` returned NULL
-under PPSSPP), and its `strchr` and `strrchr` search for the string itself [cited: same file, `:893-899`, `:924-932`,
-`:971-993`, `:999-1018`]. `compat/libc_psp.c` defines those seven with the C library's meaning (C99 for the two
+The kernel modules link no C library (`USE_KERNEL_LIBS`). Rubi's `core/port.h` calls `snprintf` and `vsnprintf`. The
+kernel's SysclibForKernel has an `snprintf` but no `vsnprintf`, and the firmware's `snprintf` is not documented.
+PPSSPP 1.20.4's `snprintf` truncates at the size and returns the whole length [cited: PPSSPP 1.20.4
+`Core/HLE/sceKernelInterrupt.cpp:864-869`]. Where it differs from C99:
+
+- with a size of 0 it writes the whole result (its check is `limit != 0 && …`);
+- it ignores `%s`'s width and precision: it appends the whole string (`:769-794`);
+- it has no `*` (there is no case for it).
+
+PPSSPP 1.20.4's SysclibForKernel also differs elsewhere:
+
+- it has no `memchr`;
+- `memset` and `memmove` return 0. GCC uses the return value, so Rubi's `vjo_arena_zalloc` returned NULL under PPSSPP;
+- `strchr` and `strrchr` search for the string itself [cited: same file, `:893-899`, `:924-932`, `:971-993`,
+  `:999-1018`]. `compat/libc_psp.c` defines those seven with the C library's meaning (C99 for the two
 printfs), so the emulator runs what the PSP runs; `host/tests/test_compat_libc.c` compares each with the host's C
 library. The other functions Rubi calls (`memcpy`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strstr`, `strcpy`) are the
 kernel's, which PPSSPP emulates as the C library does [cited: same file, `:669-722`, `:901-922`]. (The resident module
@@ -126,12 +135,21 @@ order (bytes of the page and the kana) for the layout.
 The overlay must free the readings' scratch before an OCR job (design §3.3: the job sets never overlap); a range
 interrupted that way is computed again later.
 
+**A word across a joined line break gets no reading.** Rubi's `parse()` stops at every line break
+(`core/sentence_reading.c` `boundary()`: code points ≤ U+0020), also where its lookup joins the two lines. So a word the
+game wrapped onto two lines (図書\n館, which the cursor's lookup finds whole) gets no reading over the text. On Rubi's
+3,000 test lines wrapped every 29 characters, that is 11,937 readings instead of 12,003: 66 fewer, 0.55 % [measured:
+host]. Rubi's card path joins the sentence before `vjo_sentence_rubies` (`vjo_sentence_furigana` calls `vjo_text_join`).
+The overlay could do the same: run the ranges on the page with its joining breaks removed, and map each reading back
+(a reading may then span the break: `VjoRuby` allows it). This is left to the lead to decide (audit-rubipsp-dict
+finding 7).
+
 ## Tests
 
 | Test | What it shows |
 |---|---|
-| `host/tests/test_dict.c` (ctest `dict`) | The cases of `tests/dict/cases.tsv` through the self-test routine: each lookup's span, entry and file reads, each page's readings, as expected (deinflected forms: polite, potential/passive + negative + past, -te + -toku + volitional, -te + progressive + past; the longest match; a joined line break; a stacked name; `names_first`; a miss; punctuation; a clipped long entry). The same lookups through Rubi for Vita's own host platform (`host/platform_posix.c`, `pread`): the same entries, the same styled bodies, the same reads (file, offset, size) in the same order. Damaged files: 1,998 variants (truncated at 18 places, each of the first 256 bytes with two patterns, a byte every 61 bytes, the names file too): every lookup ends with a result or Rubi's error, never a crash under ASan/UBSan, and nothing stays open. Failing reads (each of a lookup's reads in turn), a failing seek, short reads, a missing file, one descriptor only, an invalid `local_dictionaries`, text over 4,095 bytes, a cursor inside a character. |
-| `host/tests/test_readings.c` (ctest `readings`) | Where the ranges end; ranges' readings = the whole text's, on every readings case; a range stopped at its k-th lookup, for every k, gives the same readings once computed again; copies into less room; misuse (another text, too little scratch). |
+| `host/tests/test_dict.c` (ctest `dict`) | The cases of `tests/dict/cases.tsv` through the self-test routine: each lookup's span, entry and file reads, each page's readings, as expected (deinflected forms: polite, potential/passive + negative + past, -te + -toku + volitional, -te + progressive + past; the longest match; a joined line break; a stacked name; `names_first`; a miss; punctuation; a clipped long entry). The same lookups through Rubi for Vita's own host platform (`host/platform_posix.c`, `pread`): the same entries, the same styled bodies, the same reads (file, offset, size) in the same order. Damaged files: 1,998 variants (truncated at 18 places, each of the first 256 bytes with two patterns, a byte every 61 bytes, the names file too): every lookup ends with a result or Rubi's error, never a crash under ASan/UBSan, and nothing stays open. Failing reads (each of a lookup's reads in turn), a failing seek, short reads, a missing file, one descriptor only, an invalid `local_dictionaries`, text over 4,095 bytes, a cursor inside a character; every call on a dictionary that failed to open or was closed, the log line included. With `config.ini`'s four warnings at their longest and the long entry: the warnings stay whole and the definition is clipped with Rubi's mark. |
+| `host/tests/test_readings.c` (ctest `readings`) | Where the ranges end, a cut `joins_kept` refuses included; ranges' readings = the whole text's, on every readings case; a range stopped at its k-th lookup, for every k, gives the same readings once computed again; the store's bounds on heap blocks of exactly their size (a range too large for the pool, a copy into a store that drops the last ranges, then into a big one where they are computed again); misuse (another text, too little scratch). |
 | `host/tests/test_compat_libc.c` (ctest `compat_libc`) | `compat/libc_psp.c` against the C library. |
 | `tests/ppsspp/dict.py` (the gate's ppsspp lane) | PPSSPPHeadless boots fakevn with the self-test `rubi.prx` and `rubi_dicttest.prx`; the module runs the same cases file on the same test dictionaries with the psp-gcc build, and its results equal the host's, read counts included. |
 
@@ -141,9 +159,14 @@ gets a key filter) converted by Rubi's own `tools/convert_dictionary.py` as the 
 ranks, posting hints and the key filter; format 2 with the key filter; a title in page 0). They are built at test time
 and never committed.
 
-A failing case, to show the readings test tests something: with the join check removed and a cut allowed at every line
-break, `test_readings` fails 36 checks; on the `lines` case the ranges give `図書[としょ]` where the whole text gives no
-reading for 図書館 across its joined line break.
+Failing cases, to show the tests test something:
+
+- With the join check removed and a cut allowed at every line break, `test_readings` fails 36 checks. On the `lines`
+  case the ranges give `図書[としょ]` where the whole text gives no reading for 図書館 across its joined line break.
+- Each of these fails a test: `keep_range`'s room check removed, or `rubi_readings_copy`'s (ASan: a heap-buffer-overflow
+  in `test_readings`); `joins_kept` off (`test_readings`, 1 check); the warnings' room set to 0 (`test_dict`, 6
+  checks); the not-open check removed from `rubi_dict_log_line` (UBSan: a NULL member access in `test_dict`); `%.Ns`
+  reading its string before its precision (ASan, `test_compat_libc`).
 
 ## Measurements
 
@@ -188,8 +211,13 @@ build/host-gcc/host/rubi_dict_tool readings $D LINES.txt 29     # one text a lin
 python3 tools/dict_bench_cases.py --rubi-fixtures third_party/Rubi_for_vita/host/fixtures/word_lookup \
     --lines lines.jsonl --pages 20 -o /tmp/cases.tsv
 python3 tests/ppsspp/dict.py --ppsspp $PPSSPP --prx build/psp/selftest/rubi.prx --disc fakevn/disc \
-    --dicttest build/psp/dicttest/rubi_dicttest.prx --dicts $D/dict --cases /tmp/cases.tsv --timeout 900
+    --dicttest build/psp/dicttest/rubi_dicttest.prx --dicts $D/dict --cases /tmp/cases.tsv --timeout 120
 ```
+
+The PPSSPP bench takes about 2 s and 49 MB at its peak [measured: `getrusage` of its children, 2026-11-04], now that
+RubiMain no longer spins under PPSSPP (#8). Before #8, PPSSPP printed an error line on every `sceKernelSleepThread`
+(it lacks the call), and `tests/ppsspp/run.py` keeps PPSSPP's output in memory, so a long `--timeout` ran out of memory
+(audit-rubipsp-dict finding 3).
 
 ## The self-test module (`ui/dicttest`)
 
@@ -212,7 +240,8 @@ chains and objects. When the UI module exists, its self-test path calls `rubi_di
   here). The readings' `stopped` callback, asked before each of Rubi's lookups, is where RubiUi sleeps 1 ms (design
   §4: the game's audio and streaming threads keep running), ticks the heartbeat, and returns nonzero when a cursor
   move or Enter is waiting (a range made at most about 100 lookups here).
-- `RubiDict` must not move while it is open: Rubi's session holds pointers to its file slots.
+- `RubiDict` must not move while it is open: Rubi's session holds pointers to its file slots. Close it before opening
+  it again: `rubi_dict_open` starts it afresh and would forget the open files.
 - Close: `rubi_dict_close` before the UI module frees the block, so no file stays open while the game runs.
 - Log: `rubi_dict_log_line` and `rubi_readings_log_line` give one `log.txt` line each.
 
@@ -220,7 +249,8 @@ chains and objects. When the UI module exists, its self-test path calls `rubi_di
 
 With the first build that has the overlay (the integration build):
 
-1. Copy `plaintext.vjdict` and `vndb-names.vjdict` (from the release zip) to `SEPLUGINS/rubi/dict/`.
+1. Install the release zip: it puts `plaintext.vjdict` and `vndb-names.vjdict` in `SEPLUGINS/rubi/dict/` (check they
+   are there: 157 MB and 10 MB).
 2. Start a game, open the overlay (L + R) on a line of text, and move the cursor with Right about 20 times, then Left
    a few times; close and open again on the same line.
 3. Send `log.txt`. Each `lookup cursor at …` line gives that lookup's reads and time (`… 12 reads 40960 B, rc=0, 25 ms;

@@ -13,11 +13,13 @@
  *
  * snprintf and vsnprintf: Rubi's core/port.h
  * maps vjo_snprintf and vjo_vsnprintf to the C library's on every platform but the Vita, and the PSP's kernel modules
- * link no C library (USE_KERNEL_LIBS): the kernel's SysclibForKernel exports an snprintf but no vsnprintf, and neither
- * its return value on the firmware nor PPSSPP's emulation of it is documented. This one has C99's semantics (the
- * return value is the length the whole output needs; at most size - 1 bytes and a NUL are written), so the core's
- * truncation checks (local_dict.c open_file: n >= sizeof(path)) mean the same as on the host, where the C library's
- * are used and host/tests/test_compat_libc.c compares this one with them.
+ * link no C library (USE_KERNEL_LIBS): the kernel's SysclibForKernel exports an snprintf but no vsnprintf, and the
+ * firmware's snprintf is not documented. PPSSPP 1.20.4's truncates at the size and returns the whole length
+ * [cited: same, :864-869], but writes the whole result when the size is 0 (its check is `limit != 0 && ...`), ignores
+ * %s's width and precision (it appends the whole string, :769-794) and has no `*` (no case for it). This one has
+ * C99's semantics (the return value is the length the whole output needs; at most size - 1 bytes and a NUL are
+ * written), so the core's truncation checks (local_dict.c open_file: n >= sizeof(path)) mean the same as on the host,
+ * where the C library's are used and host/tests/test_compat_libc.c compares this one with them.
  *
  * Conversions: d i u o x X c s p %; flags - + space # 0; width and precision (also *); lengths hh h l ll z t j.
  * No floating point (the kernel modules have none to print). No allocation, no static state. */
@@ -231,7 +233,8 @@ int rubi_vsnprintf(char *out, size_t size, const char *f, va_list ap)
             s = va_arg(ap, const char *);
             if (!s)
                 s = "(null)";
-            for (sl = 0; s[sl] && (prec < 0 || sl < (size_t)prec); sl++) {
+            /* the precision first: a string of exactly that many bytes needs no NUL (C99 7.19.6.1) */
+            for (sl = 0; (prec < 0 || sl < (size_t)prec) && s[sl]; sl++) {
             }
         text:
             if (!left)

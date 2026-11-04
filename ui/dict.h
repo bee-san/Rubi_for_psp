@@ -65,8 +65,9 @@ int rubi_dict_set_dir(VjoConfig *cfg, const char *data_dir);
 
 /* Prepares d on block (RUBI_DICT_BLOCK bytes, 8-byte aligned) for cfg, which must stay valid until rubi_dict_close.
  * Opens no file: the first lookup opens the dictionaries (Rubi's session keeps them open until the close). VJO_OK,
- * or VJO_E_OOM for a block that is too small or misaligned. d must not move until the close: Rubi's session holds
- * pointers to its file slots. */
+ * or VJO_E_OOM for a block that is too small or misaligned (d is then closed: rubi_dict_lookup returns VJO_E_PARSE).
+ * d must not move until the close: Rubi's session holds pointers to its file slots. Close an open d first: this starts
+ * it afresh and would forget its open files. */
 int rubi_dict_open(RubiDict *d, void *block, size_t size, const VjoConfig *cfg);
 
 /* How many of the configured files cannot be opened (0: all there; -1: local_dictionaries is invalid), with the first
@@ -95,7 +96,8 @@ const VjoEntryList *rubi_dict_entries(const RubiDict *d);
 /* The platform with the session, for the sentence readings (ui/readings.c): same files, same session. */
 VjoPlatform *rubi_dict_platform(RubiDict *d);
 
-/* One log.txt line for a lookup, in Rubi for Vita's form (shell/worker.c log_lookup) with the PSP's figures:
+/* One log.txt line for a lookup, in Rubi for Vita's form (shell/worker.c log_lookup) with the PSP's figures (when d
+ * is not open, a line with the lookup's rc only):
  * lookup cursor at 12: 3 chars, dictionary 1/2, page 1/2, 7 reads 20480 B, rc=0, 12 ms; "食べました" -> 食べる (たべる)
  * #1234; reads 9 ms, 1 seek, arena 21344/58752 B. Returns the bytes written (a long line is cut at cap - 1). */
 int rubi_dict_log_line(const RubiDict *d, const RubiDictLookup *l, char *out, size_t cap);

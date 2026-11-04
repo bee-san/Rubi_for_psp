@@ -154,6 +154,29 @@ def main() -> int:
     expect(any("recursion" in e for e in errs), "recursion fails", str(errs))
     errs, _ = check_psp.check_entries(["ind=8192"], [ci], budget)
     expect(any("indirect call" in e for e in errs), "an unlisted indirect call fails", str(errs))
+    # an INDIRECT entry named by file and name is that file's static function only, not another's of the same name
+    (ci / "y.ci").write_text("graph: { title: \"y.c\"\n" + node("dir/a.c:helper", 16) + node("dir/b.c:helper", 16)
+                             + node("dir/a.c:target", 40) + node("use_a", 8) + node("use_b", 8)
+                             + edge("use_a", "dir/a.c:helper") + edge("use_b", "dir/b.c:helper")
+                             + edge("dir/a.c:helper", "__indirect_call") + edge("dir/b.c:helper", "__indirect_call") + "}\n")
+    saved = dict(check_psp.INDIRECT)
+    check_psp.INDIRECT["a.c:helper"] = ["dir/a.c:target"]
+    try:
+        errs, lines = check_psp.check_entries(["use_a=8192"], [ci], budget)
+        expect(not errs and "64 B of ours" in lines[0], "a file's static function by its INDIRECT entry", str(errs + lines))
+        errs, _ = check_psp.check_entries(["use_b=8192"], [ci], budget)
+        expect(any("indirect call" in e for e in errs), "another file's function of that name is not listed",
+               str(errs))
+    finally:
+        check_psp.INDIRECT.clear()
+        check_psp.INDIRECT.update(saved)
+    # a recursion RECURSION bounds: at most limit calls nested in the first; any other recursion still fails
+    (ci / "z.ci").write_text("graph: { title: \"z.c\"\n" + node("dir/sentence_reading.c:parse", 100)
+                             + node("start_parse", 8) + edge("start_parse", "dir/sentence_reading.c:parse")
+                             + edge("dir/sentence_reading.c:parse", "dir/sentence_reading.c:parse") + "}\n")
+    errs, lines = check_psp.check_entries(["start_parse=8192"], [ci], budget)
+    expect(not errs and "508 B of ours" in lines[0], "a bounded recursion counts its frames (5 x 100 + 8)",
+           str(errs + lines))
     src = Path(tempfile.mkdtemp(prefix="rubi-src-"))
     (src / "m.c").write_text('th = rubi_thread_create(RUBI_ITEM_X, "RubiX", rubi_x_main, 0x77, RUBI_STACK_RESIDENT);\n'
                              'th = rubi_thread_create_in(RUBI_ITEM_Y, "RubiY", y_main, PRIO, RUBI_STACK_PROBE_THREAD, pid);\n'

@@ -58,6 +58,18 @@ int main(void)
         CHECK(same(n, "%s", "日本語のテキスト、そして「括弧」"));
     }
     {
+        /* %.Ns of an array of exactly N bytes and no NUL (C99 allows it): no byte past it is read (ASan would see it:
+         * the array is a heap block of exactly that size) */
+        char *two = malloc(2), out[8];
+        CHECK(two != NULL);
+        if (two) {
+            memcpy(two, "ab", 2);
+            CHECK(rubi_snprintf(out, sizeof(out), "[%.2s]", two) == 4 && !strcmp(out, "[ab]"));
+            CHECK(rubi_snprintf(out, sizeof(out), "[%.*s]", 1, two) == 3 && !strcmp(out, "[a]"));
+            free(two);
+        }
+    }
+    {
         char out[8];
         CHECK(rubi_snprintf(out, sizeof(out), "%s", "0123456789") == 10 && !strcmp(out, "0123456"));
         CHECK(rubi_snprintf(out, 0, "%d", 12345) == 5);
