@@ -53,11 +53,16 @@ run it under a gate lock, at most 8 jobs: `flock /local/home/skerraut/herd-vita-
    item (a code-hook title's trampolines and mailbox, one 4 KiB page). Never load a user-mode module.
 2. **The resident module stays small.** `rubi.prx` lives in the kernel partition (P1) from game start to exit,
    shared with the firmware and every other plugin. Its pool limit is in the budget header; it may only
-   shrink without a measured reason. No renderer, dictionary, OCR, font or JPEG code in it.
-3. **Heavy work only while the overlay is open**, in `rubi_ui.prx` and its `extra` pool (P9, P8, P11; P1
-   under PPSSPP), all of it freed at close. The `extra` pool must read 0 after every close.
-4. **Preflight, reserve, degrade.** Check the partition's largest free block before allocating; keep the
-   reserve; a failed allocation degrades (no OCR, or no overlay with a banner), never crashes.
+   shrink without a measured reason. It draws nothing (messages are the UI module's, ADR-0012): no renderer,
+   dictionary, OCR, font or JPEG code in it.
+3. **Heavy work only while the overlay is open**, in `rubi_ui.prx` and its `extra` pool (P9, P11, P8; P1
+   under PPSSPP), all of it freed at close. The `extra` pool must read 0 after every close. The UI module is
+   loaded before the game is frozen and unloaded after it resumes: no module-manager call while a game thread
+   is held.
+4. **Preflight, reserve, degrade.** Read a partition's free size only after
+   `sceKernelQueryMemoryPartitionInfo` shows it exists (for a missing partition the firmware's free-size calls
+   crash). Check the largest free block before allocating; keep the reserve; a failed allocation degrades (no
+   OCR, a message only, or a log line), never crashes.
 5. **Every allocation goes through the ledger.** Blocks, threads and module loads are made only through the
    wrappers (`plugin/mem.c`, `ui/mem.c`), with their worst case in `include/rubi_ledger_budget.h`;
    `tools/check_ledger.py` fails the gate otherwise, when a pool's worst case exceeds its limit, or when a
@@ -66,7 +71,9 @@ run it under a gate lock, at most 8 jobs: `flock /local/home/skerraut/herd-vita-
 6. **Never block or slow the game.** Code that runs on a game thread (display, controller and text hooks,
    trampolines) does bounded copies with address checks and nothing else: no allocation, no file I/O, no
    locks, no calls into the UI module. Only the display hook waits, only while the overlay is open, with the
-   2 s watchdog. No Memory Stick writes during play (only at start, while frozen, or on a fatal error).
+   watchdog. No Memory Stick writes during play: only at start, while the game is frozen under the overlay,
+   and the exit hook's one in-place write of `boot.txt` as the game ends (the debug build's probe writes are
+   the one documented exception).
 7. **Boot safety.** `boot_init` stays the first call in `module_start`; the safe path makes no allocation,
    no hook and no thread. A change to start-up or hooks keeps the host tests of the boot decision green.
 
