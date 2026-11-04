@@ -133,12 +133,13 @@ The state lives where the caller puts it [measured: psp-gcc 15.2 `-Os`, `sizeof`
 layout 14,648 B, up to 1,024 characters and 64 rows; its panel 2,012 B, up to 256 lines), `RubiNav` 424 B, a
 `RubiFont` 196 B. The texts, readings and entry passed in are the caller's and must stay in place until replaced.
 
-**Size in the UI module** [measured: psp-gcc 15.2 `-Os`, `ui/libcheck`, 2026-11-04]: 35,717 B of code (render 6,000,
-font 2,033, the built-in font 980, layout 9,117, navigation 4,332, screens 9,106, Rubi's `text_rows.c` and
+**Size in the UI module** [measured: psp-gcc 15.2 `-Os`, `ui/libcheck`, 2026-11-04]: 35,917 B of code (render 6,000,
+font 2,033, the built-in font 980, layout 9,317, navigation 4,332, screens 9,106, Rubi's `text_rows.c` and
 `linebreak.c` 4,149), no data, plus `core/fmt.c` and Rubi's `utf.c` (2,932 B, shared with other parts). With the
-state above in bss that is about 57 KiB of `RUBI_BUDGET_XB_UI_MODULE`'s 320 KiB, inside the design's 40-80 KiB
+state above in bss that is about 59 KiB [computed: 35,917 + 2,932 + 20,724 + 424 + 196 B] of
+`RUBI_BUDGET_XB_UI_MODULE`'s 320 KiB, inside the design's 40-80 KiB
 [estimate] for the renderer, layout, navigation, the built-in font and glue. The deepest stack chain from a draw
-and a navigation frame is 1,920 B of ours (the biggest frame `rubi_screen_draw`'s 880 B) [measured: `tools/check_psp.py`
+and a navigation frame is 1,928 B of ours (the biggest frame `rubi_screen_draw`'s 880 B) [measured: `tools/check_psp.py`
 on `ui/libcheck`], within RubiUi's 32 KiB. The gate's psp lane builds `ui/libcheck` (the libraries alone, as
 `rubi_ui.prx` links them) and checks its imports (the kernel's libc only), frames and chains; it is never installed.
 
