@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """PPSSPP-headless tests of the resident module against fakevn (docs/design.md §14).
 
-Each test makes a fresh HOME with PSP/PLUGINS/rubi/ (the PRX, plugin.ini, config.ini and any seeded files),
-boots fakevn's disc folder in PPSSPPHeadless, and checks the files the plugin wrote (log.txt, boot.txt).
-PPSSPP figures are emulator figures: these tests check behaviour, never hardware memory or timing.
+Each test makes a fresh HOME with PSP/PLUGINS/rubi/ (the PRX, rubi_ui.prx, plugin.ini, config.ini and any seeded
+files), boots fakevn's disc folder in PPSSPPHeadless, and checks the files the plugin wrote (log.txt, boot.txt, the
+self-test build's frame dumps) and the one fakevn wrote (ms0:/fakevn.txt: its pages' vblank counts and the buttons it
+read). PPSSPP figures are emulator figures: these tests check behaviour, never hardware memory or timing.
 
-  python3 tests/ppsspp/run.py --ppsspp PATH --prx build/psp/selftest/rubi.prx --disc fakevn/disc [--build selftest]
-      [--probe-prx build/psp/probe/rubi_probe.prx] [-k NAME] [--keep DIR]
+  python3 tests/ppsspp/run.py --ppsspp PATH --prx build/psp/selftest/rubi.prx --ui build/psp/ui/selftest/rubi_ui.prx
+      --disc fakevn/disc [--build selftest] [--probe-prx build/psp/probe/rubi_probe.prx] [-k NAME] [--keep DIR]
   python3 tests/ppsspp/run.py --ppsspp PATH --zip build/package/Rubi-PSP-0.0.1-debug-standin.zip --disc fakevn/disc
 
 --build release and --build debug run the tests that do not need the self-test build's extra lines, and --build debug
@@ -50,6 +51,18 @@ class Run:
         p = self.dir / name
         return p.read_text("utf-8", "replace") if p.exists() else ""
 
+    def fakevn(self) -> str:
+        p = self.home / ".ppsspp" / "fakevn.txt"
+        return p.read_text("utf-8", "replace") if p.exists() else ""
+
+    def at(self, needle: str) -> float:
+        """The log time of the first line containing needle, or -1."""
+        for line in self.text("log.txt").splitlines():
+            if needle in line:
+                m = re.match(r"\[(\d+)\.(\d+)\]", line)
+                return int(m.group(1)) + int(m.group(2)) / 1000 if m else -1
+        return -1
+
     def start_rc(self):
         """module_start's return code, from PPSSPP's log: the thread return just before rubi's start thread ends."""
         m = re.search(r"__KernelReturnFromThread: (-?\d+)\n[^\n]*Context switch: rubi -> [^\n]*returned from module",
@@ -92,6 +105,9 @@ def boot(args, seed: dict, timeout_s: int = 30, homebrew: bool = False, param_sf
     shutil.copy(args.prx, d / "rubi.prx")
     if getattr(args, "probe_prx", None):
         shutil.copy(args.probe_prx, d / "rubi_probe.prx")
+    if getattr(args, "ui", None) and not seed.pop("__no_ui__", None):
+        shutil.copy(args.ui, d / "rubi_ui.prx")
+    seed.pop("__no_ui__", None)
     (d / "plugin.ini").write_text(PLUGIN_INI)
     (d / "config.ini").write_text("enabled = on\n")
     for name, content in seed.items():
@@ -219,7 +235,8 @@ def test_normal_start(args):
     f = boot_fields(rec)
     check(rec.startswith("vjoboot1 ") and f.get("mode") == "0" and f.get("stage") == "4" and f.get("seq") == "1",
           "boot.txt should say seq=1 mode=0 stage=4", r)
-    check(len((r.dir / "boot.txt").read_bytes()) == 160 and rec.endswith("\n"), "boot.txt must be 160 B", r)
+    check(len((r.dir / "boot.txt").read_bytes()) == 224 and rec.endswith("\n"),
+          "boot.txt must be 224 B: the 160 B record and the 64 B session line", r)
     if args.build == "selftest":
         check("memprobe 10s p1" in log, "the self-test build should log the probe again after 10 s", r)
         check(re.search(r"RubiMain stack free: (\d+ of 8192 B|not available here \(0x[0-9a-f]{8}\))", log),
@@ -405,15 +422,201 @@ def test_log_rotation(args):
     return r
 
 
+# ---- the display part: the hooks, the freeze, the overlay module, the watchdog (design §6, §7)
+
+def boot_fields_session(text: str) -> dict:
+    for line in text.splitlines():
+        if line.startswith("rubisess1 "):
+            return boot_fields(line)
+    return {}
+
+
+def fakevn_pages(run: Run) -> list:
+    """[(page, frames, vcount at its start, at its end)] from fakevn.txt."""
+    return [tuple(int(x) for x in m) for m in re.findall(r"^page (\d+) frames (\d+) vcount (\d+) (\d+)$", run.fakevn(), re.M)]
+
+
+def fakevn_buttons(run: Run) -> list:
+    """[(buttons, vcount)]: each change of the buttons fakevn read."""
+    return [(int(b, 16), int(v)) for b, v in re.findall(r"^buttons (0x[0-9a-f]+) vcount (\d+)$", run.fakevn(), re.M)]
+
+
+def frame0(run: Run) -> int:
+    m = re.search(r"frame 0 is vcount (\d+)", run.text("log.txt"))
+    return int(m.group(1)) if m else -1
+
+
+def raw(run: Run, name: str):
+    """(width, height, format, pixels as ints) of a self-test frame dump."""
+    b = (run.dir / name).read_bytes()
+    w, h = struct.unpack_from("<HH", b, 8)
+    fmt, bpp = b[12], b[13]
+    px = struct.unpack_from("<%d%s" % (w * h, "I" if bpp == 4 else "H"), b, 16)
+    return w, h, fmt, px
+
+
+OPEN_CLOSE = "frame=300 buttons=L\nframe=303 buttons=L|R\nframe=310 buttons=\nframe=400 buttons=L|R\nframe=406 buttons=\n"
+
+
+@selftest_only
+def test_overlay_open_close(args):
+    """L + R at frame 300 opens the overlay over a frozen fakevn, L + R at 400 closes it: the UI module loads into P1
+    before the freeze and unloads after the release, the extra pool reads 0, the test pattern is drawn over the dimmed
+    frame on the buffer the display shows, the frame is restored exactly, fakevn's page did not advance while frozen,
+    and the first close writes ok and open=0."""
+    r = boot(args, {"selftest.ini": OPEN_CLOSE})
+    log = r.text("log.txt")
+    check("rubi_ui.prx loaded into p1" in log and "full tier" in log, "the UI module should load into P1 (PPSSPP)", r)
+    check(re.search(r"frozen: in sceDisplay\w+", log), "no freeze line", r)
+    t_load, t_frame, t_close, t_unload = (r.at("rubi_ui.prx loaded"), r.at("ui: frame 0x"), r.at("close: boot.txt"),
+                                          r.at("rubi_ui.prx unloaded"))
+    check(0 < t_load <= t_frame <= t_close <= t_unload, f"order: load {t_load} freeze {t_frame} close {t_close} "
+          f"unload {t_unload}", r)
+    check("ui: extra pool 0 B in buffers" in log, "the UI's buffers must be 0 after the close", r)
+    m = re.search(r"extra pool after the close: (\d+) B in (\d+) blocks; p1 free (\d+) B before the load, (\d+) B after", log)
+    check(m and m.group(1) == "0" and m.group(2) == "0" and m.group(3) == m.group(4),
+          "the extra pool must read 0 and P1's free size must come back", r)
+    # the pattern: drawn on the buffer the display shows after a vblank (NEXTFRAME latched), over the dimmed frame
+    drawn = re.search(r"ui: frame (0x[0-9a-f]+) stride", log)
+    shown = re.search(r"ui: shown after a vblank: (0x[0-9a-f]+)", log)
+    check(drawn and shown and drawn.group(1) == shown.group(1), "the overlay must be on the shown buffer", r)
+    w, h, fmt, op = raw(r, "selftest_open.raw")
+    _, _, _, bk = raw(r, "selftest_backup.raw")
+    _, _, _, cl = raw(r, "selftest_closed.raw")
+    check((w, h, fmt) == (480, 272, 3), f"dump {w}x{h} format {fmt}", r)
+    dim = lambda c: ((c >> 1) & 0x007F7F7F) | (c & 0xFF000000)  # noqa: E731
+    outside = [(x, y) for y in range(h) for x in range(w) if not (24 <= x < 456 and 64 <= y < 208)]
+    bad = sum(1 for x, y in outside if op[y * w + x] != dim(bk[y * w + x]))
+    check(bad == 0, f"{bad} pixels outside the box are not the frame dimmed", r)
+    check(all(op[64 * w + x] == 0xFFFFFFFF for x in range(24, 456)) and all(op[y * w + 24] == 0xFFFFFFFF for y in range(64, 208)),
+          "the box's border must be white", r)
+    check(bk[0] in (0xFF206040,) and op[0] == dim(bk[0]), f"the backup should hold page 1's colour, got 0x{bk[0]:08x}", r)
+    check(sum(1 for y in range(80, 96) for x in range(40, 456) if op[y * w + x] == 0xFFFFFFFF) > 100,
+          "the disc ID's text must be drawn", r)
+    check(cl == bk, "the frame must be the game's again after the close", r)
+    # the game was frozen: one page took the open's length longer, its frame count unchanged
+    pages = fakevn_pages(r)
+    check(len(pages) == 4 and all(p[1] == 240 for p in pages), f"fakevn's pages: {pages}", r)
+    spans = [p[3] - p[2] for p in pages]
+    check(spans[1] >= 240 + 80 and all(240 <= s <= 245 for i, s in enumerate(spans) if i != 1),
+          f"page 1 should hold while frozen (frames 303-400), spans {spans}", r)
+    check(fakevn_buttons(r) == [], f"no button of the chord or the overlay may reach the game: {fakevn_buttons(r)}", r)
+    f = boot_fields(r.text("boot.txt"))
+    s = boot_fields_session(r.text("boot.txt"))
+    check(f.get("stage") == "4" and s.get("open") == "0", "boot.txt: stage 4 and open=0 after the close", r)
+    check(len((r.dir / "boot.txt").read_bytes()) == 224, "boot.txt: the record and the session line, 224 B", r)
+    return r
+
+
+@selftest_only
+def test_lone_l_tap(args):
+    """A lone tap of L (3 frames) reaches fakevn once, late: held back while pressed, replayed after its release."""
+    r = boot(args, {"selftest.ini": "frame=500 buttons=L\nframe=503 buttons=\n"})
+    v0, b = frame0(r), fakevn_buttons(r)
+    presses = [v for x, v in b if x & 0x100]
+    check(v0 > 0 and len(presses) == 1, f"one L press expected, fakevn read {b}", r)
+    check(presses[0] >= v0 + 503, f"the press must arrive after the release (frame 503, vcount {v0 + 503}), at {presses[0]}", r)
+    rel = [v for x, v in b if v > presses[0] and not x & 0x100]
+    check(rel and rel[0] - presses[0] >= 2, f"the replay must last at least 34 ms (2 frames): {b}", r)
+    check(len(re.findall(r"^latch make 0x00000100", r.fakevn(), re.M)) == 1, "the latch must make L once", r)
+    check("open:" not in r.text("log.txt"), "a tap is not the chord", r)
+    return r
+
+
+@selftest_only
+def test_watchdog_releases_hung_ui(args):
+    """A UI that stops after the open (hang_ui = block): the watchdog releases the game about 2 s after the freeze,
+    the overlay is off for the session (a later L + R passes straight through), and the exit writes note=wd."""
+    script = OPEN_CLOSE.replace("frame=400 buttons=L|R\nframe=406 buttons=\n", "") + \
+        "frame=700 buttons=L|R\nframe=712 buttons=\nhang_ui = block\n"
+    r = boot(args, {"selftest.ini": script})
+    log = r.text("log.txt")
+    m = re.search(r"watchdog: released the game (\d+) ms after the freeze \(no heartbeat for 2 s\)", log)
+    check(m and 2000 <= int(m.group(1)) <= 2400, f"the watchdog should release after 2 s: {m and m.group(0)}", r)
+    check("ui: released by the watchdog" in log and "rubi_ui.prx unloaded" in log, "the hung UI exits, then the unload", r)
+    check("close: boot.txt" not in log, "a release is no close: no ok, no open=0 from the UI", r)
+    spans = [p[3] - p[2] for p in fakevn_pages(r)]
+    check(len(spans) == 4 and 240 + 110 <= spans[1] <= 240 + 160, f"page 1 frozen for about 2 s: {spans}", r)
+    v0, b = frame0(r), fakevn_buttons(r)
+    check(any(x & 0x300 == 0x300 and v0 + 700 <= v <= v0 + 702 for x, v in b),
+          f"after the release L + R must pass straight through, at once: {b}", r)
+    s = boot_fields_session(r.text("boot.txt"))
+    check(s.get("note") == "wd" and s.get("open") == "0", f"the exit writes note=wd: {s}", r)
+    check(boot_fields(r.text("boot.txt")).get("stage") == "4", "the exit still writes ok", r)
+    return r
+
+
+@selftest_only
+def test_without_ui_module(args):
+    """No rubi_ui.prx: the open fails cleanly, the overlay is off for the session, L and R pass straight through."""
+    r = boot(args, {"selftest.ini": OPEN_CLOSE + "frame=600 buttons=L\nframe=640 buttons=\n", "__no_ui__": "1"})
+    log = r.text("log.txt")
+    check("did not load" in log and "off for this session" in log, "the failed load must be logged", r)
+    v0, b = frame0(r), fakevn_buttons(r)
+    check(any(x & 0x100 and v0 + 600 <= v <= v0 + 602 for x, v in b), f"L must pass at once now: {b}", r)
+    check(boot_fields_session(r.text("boot.txt")).get("note") == "ui", "the note says why at the next open", r)
+    return r
+
+
+@selftest_only
+def test_exit_chord_cancels_open(args):
+    """ARK-4's exit chord with L + R pressed first (review round 4, ux 35): L + R at frame 300, START 10 frames later,
+    then DOWN. The open waits for the chord window before it arms, so it is cancelled before any freeze; from START on
+    every button passes straight through (on a PSP, ARK-4's own hooks then see their chord); the UI module is unloaded."""
+    script = ("frame=300 buttons=L|R\nframe=310 buttons=L|R|START\nframe=312 buttons=L|R|START|DOWN\n"
+              "frame=330 buttons=\n")
+    r = boot(args, {"selftest.ini": script})
+    log = r.text("log.txt")
+    check("frozen:" not in log and "ui: frame 0x" not in log, "the game must not be frozen", r)
+    check("released: exit chord" in log or "cancelled before the arm (exit chord)" in log, "the open must end by the exit chord", r)
+    check("rubi_ui.prx unloaded" in log and "extra pool after the close: 0 B in 0 blocks" in log, "unloaded, pool 0", r)
+    v0, b = frame0(r), fakevn_buttons(r)
+    lrsd = 0x100 | 0x200 | 0x8 | 0x40
+    check(any(x & lrsd == lrsd and v0 + 312 <= v <= v0 + 314 for x, v in b),
+          f"L + R + START + DOWN must reach the game at once: {b}", r)
+    check(not any(x & 0x300 and v < v0 + 310 for x, v in b), f"the chord itself must not reach the game: {b}", r)
+    spans = [p[3] - p[2] for p in fakevn_pages(r)]
+    check(len(spans) == 4 and all(240 <= s <= 245 for s in spans), f"no page held: {spans}", r)
+    check("last end: exit chord" in log, "the exit line must say the exit chord ended the open", r)
+    return r
+
+
+def test_exit_writes_ok(args):
+    """No open: boot.txt says stage 2 while the game runs and ok once fakevn calls sceKernelExitGame (PPSSPP runs no
+    reboot phase; a CFW marks it in module_reboot_phase)."""
+    r = boot(args, {})
+    log = r.text("log.txt")
+    check(re.search(r"hooks \(PPSSPP import stubs\): \d+ display, \d+ controller, the exit", log), "no hooks line", r)
+    check("exit: boot.txt ok, open=0, note=-; the overlay was closed (last end: none)" in log,
+          "the exit hook must write ok and say the overlay was closed", r)
+    check(boot_fields(r.text("boot.txt")).get("stage") == "4" and fakevn_pages(r), "stage 4 after the exit", r)
+    return r
+
+
+def test_open_left_set(args):
+    """boot.txt says open=1 (the PSP stopped with the overlay open): the overlay is off this session, text capture is
+    not touched, and the next session's first open says why (note=open)."""
+    rec = "vjoboot1 seq=3 mode=0 stage=4 inert=0 fault=0 failures=0 api=1 prev=0/4/0/0".ljust(159) + "\n"
+    r = boot(args, {"boot.txt": rec + "rubisess1 open=1 note=-".ljust(63) + "\n"})
+    log = r.text("log.txt")
+    check("overlay: off for this session (boot.txt says open=1" in log, "open=1 must keep the overlay off", r)
+    s = boot_fields_session(r.text("boot.txt"))
+    check(s.get("open") == "0" and s.get("note") == "open", f"the session line after: {s}", r)
+    return r
+
+
 TESTS = [test_normal_start, test_safe_after_incomplete, test_normal_after_safe, test_sticky_safe, test_homebrew_inert,
          test_disc_id_fallback, test_disc_id_from_sfo, test_reset_with_l_r, test_hold_l, test_record_in_place,
-         test_log_rotation, test_debug_probe, test_debug_skips_unfinished_step, test_debug_without_dict_or_module]
+         test_log_rotation, test_debug_probe, test_debug_skips_unfinished_step, test_debug_without_dict_or_module,
+         test_overlay_open_close, test_lone_l_tap, test_watchdog_releases_hung_ui, test_without_ui_module,
+         test_exit_chord_cancels_open, test_exit_writes_ok, test_open_left_set]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ppsspp", required=True, type=Path)
     ap.add_argument("--prx", type=Path, help="the build to test (not with --zip)")
+    ap.add_argument("--ui", type=Path, help="rubi_ui.prx (the overlay module) to install beside the PRX")
     ap.add_argument("--probe-prx", type=Path, help="the debug build's test module, rubi_probe.prx")
     ap.add_argument("--zip", type=Path, help="test a release zip, installed as a user would")
     ap.add_argument("--disc", required=True, type=Path)

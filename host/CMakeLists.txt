@@ -10,12 +10,27 @@ add_library(rubi_core STATIC
   ${CMAKE_SOURCE_DIR}/core/start.c
   ${CMAKE_SOURCE_DIR}/core/partition.c
   ${CMAKE_SOURCE_DIR}/core/dprobe.c
-  ${RUBI_VITA}/core/boot_guard.c)
-target_include_directories(rubi_core PUBLIC ${CMAKE_SOURCE_DIR}/include ${RUBI_VITA}/core)
+  ${CMAKE_SOURCE_DIR}/core/freeze.c
+  ${CMAKE_SOURCE_DIR}/core/input.c
+  ${CMAKE_SOURCE_DIR}/core/preflight.c
+  ${CMAKE_SOURCE_DIR}/core/selftest.c
+  ${CMAKE_SOURCE_DIR}/core/session.c
+  ${CMAKE_SOURCE_DIR}/core/notes.c
+  ${CMAKE_SOURCE_DIR}/core/frame.c
+  ${RUBI_VITA}/core/boot_guard.c
+  ${RUBI_VITA}/kernel/triggers.c)
+target_include_directories(rubi_core PUBLIC ${CMAKE_SOURCE_DIR}/include ${RUBI_VITA}/core ${RUBI_VITA}/kernel)
+# the UI module's platform-neutral parts
+add_library(rubi_ui_core STATIC
+  ${CMAKE_SOURCE_DIR}/ui/chord.c
+  ${CMAKE_SOURCE_DIR}/ui/testpat.c
+  ${CMAKE_SOURCE_DIR}/ui/font8.c
+  ${CMAKE_SOURCE_DIR}/ui/clock.c)
+target_include_directories(rubi_ui_core PUBLIC ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/ui)
 
-foreach(t ledger fmt discid paths boot budget probe bootrec start partition dprobe)
+foreach(t ledger fmt discid paths boot budget probe bootrec start partition dprobe freeze input preflight selftest ui)
   add_executable(test_${t} tests/test_${t}.c)
-  target_link_libraries(test_${t} rubi_core)
+  target_link_libraries(test_${t} rubi_core rubi_ui_core)
   add_test(NAME ${t} COMMAND test_${t})
 endforeach()
 
@@ -106,3 +121,4 @@ add_dependencies(overlay_sample rubi_test_fonts)
 add_test(NAME overlay_sample COMMAND overlay_sample ${RUBI_TEST_FONTS} ${CMAKE_BINARY_DIR}/overlay_sample
          test_ja16.rfnt test_latin.rfnt)
 add_test(NAME make_font COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/tests/test_make_font.py)
+add_test(NAME font8 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/tests/test_font8.py)

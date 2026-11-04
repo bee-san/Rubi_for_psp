@@ -1,0 +1,11 @@
+/* The platform-neutral sources the UI module is built from, compiled here so no object lands in core/ or a submodule. */
+#include "../core/ledger.c"
+#include "../core/fmt.c"
+#include "../core/frame.c"
+#include "../core/preflight.c"
+#include "../core/session.c"
+#include "../core/notes.c"
+#include "chord.c"
+#include "clock.c"
+#include "font8.c"
+#include "testpat.c"

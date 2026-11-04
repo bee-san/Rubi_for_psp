@@ -96,6 +96,11 @@
 /* The preflight's tiers (design §3.4), before the reserve. */
 #define RUBI_TIER_NO_OCR (RUBI_WORST_EXTRA_BASE + RUBI_WORST_EXTRA_READ)
 #define RUBI_TIER_MESSAGE (RUBI_BUDGET_XB_UI_MODULE + RUBI_BUDGET_XB_UI_START_STACK + RUBI_BUDGET_XB_UI_STACK)
+/* The message-only tier also takes a 32 KiB band buffer (16 rows at 8888 are 30,720 B [computed: design §12]). It is
+ * taken under the frame backup's row, which that tier does not use, so it adds nothing to the pool's worst case. */
+#define RUBI_MESSAGE_BAND (32u * RUBI_KIB)
+#define RUBI_TIER_MESSAGE_ONLY (RUBI_TIER_MESSAGE + RUBI_MESSAGE_BAND)
+#define RUBI_CHECK_BAND_IN_BACKUP (RUBI_BUDGET_XB_FRAME_BACKUP - RUBI_MESSAGE_BAND)
 /* The reserve left free beside us, per partition [estimates; revised after design §17]. */
 #define RUBI_RESERVE_P9 (1024u * RUBI_KIB)
 #define RUBI_RESERVE_P11 (512u * RUBI_KIB)

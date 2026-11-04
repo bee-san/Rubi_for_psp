@@ -4,6 +4,9 @@
 #include <pspkernel.h>
 #include <pspintrman.h>
 #include <pspthreadman_kernel.h>
+#include <pspmodulemgr.h>
+#include <pspsysmem.h>
+#include <string.h>
 #include "rubi.h"
 #include "../include/rubi_ledger_budget.h"
 #ifdef RUBI_DEBUG
@@ -20,8 +23,8 @@ static const RubiLedgerItem items[RUBI_RESIDENT_ITEMS] = {
     [RUBI_ITEM_RESIDENT_MODULE] = {"resident module", RUBI_POOL_KERNEL, RUBI_BUDGET_K_MODULE},
     [RUBI_ITEM_RESIDENT_STACK] = {"RubiMain stack", RUBI_POOL_KERNEL, RUBI_BUDGET_K_MAIN_STACK},
     [RUBI_ITEM_HOOK_BLOCK] = {"hook block", RUBI_POOL_GAME, RUBI_BUDGET_G_HOOK_BLOCK},
-#ifdef RUBI_DEBUG
     [RUBI_ITEM_LOAD_TMP] = {"module manager's load block", RUBI_POOL_KERNEL, RUBI_BUDGET_K_LOAD_TMP},
+#ifdef RUBI_DEBUG
     [RUBI_ITEM_PROBE_MODULE] = {"probe module", RUBI_POOL_EXTRA, RUBI_BUDGET_XP_MODULE},
     [RUBI_ITEM_PROBE_ENTRY_STACK] = {"probe module's start/stop thread", RUBI_POOL_EXTRA, RUBI_BUDGET_XP_START_STACK},
     [RUBI_ITEM_PROBE_THREAD_STACK] = {"probe thread stack", RUBI_POOL_EXTRA, RUBI_BUDGET_XP_THREAD_STACK},
@@ -211,3 +214,93 @@ int rubi_module_unload(int item, SceUID uid)
     return rc;
 }
 #endif
+/* ---- the UI module (design §3.1, §6.1): loaded before the freeze, unloaded after the game resumes. The module
+ * manager takes a 512 B block in P1 for every load [cited: uOFW modulemgr.c:423], counted while the call runs; the
+ * module's own pages and stacks are in the extra pool, which the UI module's ledger counts (ui/mem.c). */
+
+SceUID rubi_mem_ui_load(const char *path, int pid)
+{
+    SceKernelLMOption opt;
+    SceUID mod;
+    int rc = take(RUBI_ITEM_LOAD_TMP, RUBI_BUDGET_K_LOAD_TMP);
+    if (rc != RUBI_LEDGER_OK)
+        return rc;
+    memset(&opt, 0, sizeof(opt));
+    opt.size = sizeof(opt);
+    opt.mpidtext = pid; /* text, data and bss all go to mpidtext's partition [cited: uOFW modulemgr.c:1622-1640] */
+    opt.mpiddata = pid;
+    opt.position = PSP_SMEM_Low; /* the low end: the ISO cache takes P9's top [cited: ARK-4 isocache.c:449] */
+    opt.access = 1;
+    mod = sceKernelLoadModule(path, 0, &opt);
+    give(RUBI_ITEM_LOAD_TMP, RUBI_BUDGET_K_LOAD_TMP);
+    return mod;
+}
+
+int rubi_mem_ui_start(SceUID mod, RubiHost *host, int *status)
+{
+    RubiHost *arg = host; /* argp: a pointer to the table, copied onto the start thread's stack */
+    *status = -1;
+    return sceKernelStartModule(mod, sizeof(arg), &arg, status, NULL);
+}
+
+int rubi_mem_ui_unload(SceUID mod)
+{
+    int st = 0, rc = sceKernelStopModule(mod, 0, NULL, &st, NULL);
+    int un = sceKernelUnloadModule(mod);
+    return un < 0 ? un : rc < 0 ? rc : 0;
+}
+
+/* ---- blocks for the UI module (RubiHost.alloc/free) from the chosen partition's low end */
+
+#define EXTRA_BLOCKS 24
+static int extra_pid = -1;
+static struct {
+    SceUID uid;
+    uint32_t bytes;
+} extra[EXTRA_BLOCKS];
+
+void rubi_mem_extra_set(int pid) { extra_pid = pid; }
+
+void *rubi_mem_extra_alloc(const char *name, uint32_t bytes, int *uid)
+{
+    int i;
+    SceUID b;
+    *uid = -1;
+    if (extra_pid < 0 || !bytes)
+        return NULL;
+    for (i = 0; i < EXTRA_BLOCKS && extra[i].bytes; i++)
+        ;
+    if (i == EXTRA_BLOCKS)
+        return NULL;
+    b = sceKernelAllocPartitionMemory(extra_pid, name, PSP_SMEM_Low, bytes, NULL);
+    if (b < 0)
+        return NULL; /* a failed allocation after a passed check degrades, never crashes (design §3.4) */
+    extra[i].uid = b;
+    extra[i].bytes = rubi_alloc_rounded(bytes);
+    *uid = b;
+    return sceKernelGetBlockHeadAddr(b);
+}
+
+void rubi_mem_extra_free(int uid)
+{
+    int i;
+    for (i = 0; i < EXTRA_BLOCKS; i++)
+        if (extra[i].bytes && extra[i].uid == uid) {
+            sceKernelFreePartitionMemory(uid);
+            extra[i].bytes = 0;
+            extra[i].uid = -1;
+            return;
+        }
+}
+
+int rubi_mem_extra_outstanding(uint32_t *bytes)
+{
+    int i, n = 0;
+    *bytes = 0;
+    for (i = 0; i < EXTRA_BLOCKS; i++)
+        if (extra[i].bytes) {
+            n++;
+            *bytes += extra[i].bytes;
+        }
+    return n;
+}

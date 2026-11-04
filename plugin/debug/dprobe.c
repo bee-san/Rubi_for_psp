@@ -453,40 +453,45 @@ static void partitions_line(unsigned seconds)
     rubi_log("%s", line);
 }
 
-void rubi_debug_main(void)
+/* RubiMain calls this every period (about 100 ms) while no overlay is open (plugin/main.c), so the probe and an open
+ * never run at once and never share the extra partition: the nub first, then every 10 s the partitions, at 10 s the
+ * load tests. It returns at once when nothing is due. */
+void rubi_debug_step(void)
 {
-    uint32_t last;
-    unsigned k = 0;
+    static int begun;
+    static uint32_t last;
+    static unsigned k;
+    uint32_t el;
     int c[3], n, i;
-    while (!g_rubi.started) /* module_start writes the log until then */
-        sceKernelDelayThread(10u * 1000u);
-    last = now_us();
-    nub_test();
-    for (;;) {
-        uint32_t el = now_us() - last; /* 32-bit microseconds wrap after 71 minutes: only differences are used */
-        if (el < PERIOD) {
-            sceKernelDelayThread(PERIOD - el);
-            continue;
-        }
-        last = el >= 2u * PERIOD ? now_us() : last + PERIOD; /* after a long wait (a busy game), no catching up */
-        k++;
-        partitions_line(k * 10u);
-        if (k == 1) {
-            query_parts();
-            n = rubi_extra_candidates(g_rubi.ppsspp, c);
-            for (i = 0; i < n; i++)
-                if (candidate_ok(c[i])) {
-                    load_test(c[i]);
-                    thread_test(c[i]);
-                }
-            stack_line("RubiMain", sceKernelGetThreadStackFreeSize(0), RUBI_STACK_RESIDENT);
-            rubi_log("probe ledger: extra pool %u B now (peak %u B), kernel pool %u B",
-                     (unsigned)rubi_ledger_pool_current(&g_rubi.ledger, RUBI_POOL_EXTRA),
-                     (unsigned)rubi_ledger_pool_peak(&g_rubi.ledger, RUBI_POOL_EXTRA),
-                     (unsigned)rubi_ledger_pool_current(&g_rubi.ledger, RUBI_POOL_KERNEL));
-            rubi_log_flush();
-        } else if (k % FLUSH_EVERY == 0) {
-            rubi_log_flush();
-        }
+    if (!g_rubi.started) /* module_start writes the log until then */
+        return;
+    if (!begun) {
+        begun = 1;
+        last = now_us();
+        nub_test();
+        return;
+    }
+    el = now_us() - last; /* 32-bit microseconds wrap after 71 minutes: only differences are used */
+    if (el < PERIOD)
+        return;
+    last = el >= 2u * PERIOD ? now_us() : last + PERIOD; /* after a long wait (a busy game), no catching up */
+    k++;
+    partitions_line(k * 10u);
+    if (k == 1) {
+        query_parts();
+        n = rubi_extra_candidates(g_rubi.ppsspp, c);
+        for (i = 0; i < n; i++)
+            if (candidate_ok(c[i])) {
+                load_test(c[i]);
+                thread_test(c[i]);
+            }
+        stack_line("RubiMain", sceKernelGetThreadStackFreeSize(0), RUBI_STACK_RESIDENT);
+        rubi_log("probe ledger: extra pool %u B now (peak %u B), kernel pool %u B",
+                 (unsigned)rubi_ledger_pool_current(&g_rubi.ledger, RUBI_POOL_EXTRA),
+                 (unsigned)rubi_ledger_pool_peak(&g_rubi.ledger, RUBI_POOL_EXTRA),
+                 (unsigned)rubi_ledger_pool_current(&g_rubi.ledger, RUBI_POOL_KERNEL));
+        rubi_log_flush();
+    } else if (k % FLUSH_EVERY == 0) {
+        rubi_log_flush();
     }
 }

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The overlay's machinery (docs/display.md): the game's display and controller calls hooked (the syscall table on a
+  CFW, the game's import stubs under PPSSPP); L + R with Rubi for Vita's 300 ms chord window, every button hidden from
+  the game from the chord until all are released after the close, ARK-4's exit chords still working with L + R
+  pressed first; the game frozen at its next display call while `rubi_ui.prx` (loaded into extra RAM beforehand)
+  draws a test pattern over the dimmed frame, with a watchdog that gives the game back after 2 s without an answer;
+  the preflight (P9, P11, P8, their reserves and tiers); HOME and a suspend close the overlay first; `boot.txt` gets
+  `ok` at the first close or the exit (the firmware's reboot phase) and a second line with the session mark
+  (`open=0/1`) and a note. Not run on a PSP yet.
 - Dictionary lookups and sentence readings, for the overlay (`ui/dict.c`, `ui/readings.c`): Rubi for Vita's lookup and
   readings code, unchanged, on Rubi's `.vjdict` files in the data directory's `dict/` (`plaintext.vjdict` and
   `vndb-names.vjdict` by default, with `names_first`), read with the PSP's kernel file calls; Rubi's popup entry

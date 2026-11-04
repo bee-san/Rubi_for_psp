@@ -43,6 +43,17 @@ int rubi_probe_detect_ppsspp(int args) { return rubi_probe_is_ppsspp(&ops, args)
 
 void rubi_probe_log(const char *when) { rubi_probe(&ops, g_rubi.ppsspp, when); }
 
-#ifdef RUBI_DEBUG
 const RubiProbeOps *rubi_probe_ops(void) { return &ops; }
-#endif
+
+/* P2's range (the frame and buffer checks): queried on a PSP; PPSSPP has no query, and its user memory starts where a
+ * PSP's does, 24 MiB [cited: PPSSPP Core/MemMap.h; design §2]. */
+void rubi_probe_p2(uint32_t *start, uint32_t *size)
+{
+    uint32_t attr = 0;
+    *start = 0x08800000u;
+    *size = 24u * 1024u * 1024u;
+    if (!g_rubi.ppsspp && query(NULL, 2, start, size, &attr) < 0) {
+        *start = 0x08800000u;
+        *size = 24u * 1024u * 1024u;
+    }
+}
