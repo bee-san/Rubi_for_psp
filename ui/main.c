@@ -202,6 +202,22 @@ static void dump(const char *name, const RubiFb *fb)
 #define dump(name, fb) ((void)0)
 #endif
 
+#ifdef RUBI_SELFTEST
+/* Self-test only (hang_ui, the watchdog tests): RubiUi stops here, with no heartbeat, until the watchdog releases the
+ * game (block: it waits; loop: it spins), then goes on as a late UI would. */
+static void hang_until_abort(const char *where)
+{
+    ui_log("ui: self-test hang_ui at the %s: no heartbeat until the watchdog releases the game", where);
+    if (H->hang_ui == RUBI_HANG_LOOP)
+        while (H->may_draw())
+            ;
+    else
+        while (H->may_draw())
+            sceKernelDelayThread(100000);
+    ui_log("ui: released by the watchdog: the frame is left to the game");
+}
+#endif
+
 /* ---- drawing */
 
 /* The frame dimmed from the backup, in bands, stopping at an abort. */
@@ -212,6 +228,10 @@ static int draw_pattern(const char *const *lines, int n)
         if (!H->may_draw())
             return 0;
         rubi_tp_dim_rows(&shown, &backup, y, y + 34);
+#ifdef RUBI_SELFTEST
+        if (y == 0 && H->selftest && H->hang_ui == RUBI_HANG_DRAW)
+            hang_until_abort("draw"); /* the next band must not be drawn */
+#endif
     }
     if (!H->may_draw())
         return 0;
@@ -250,8 +270,9 @@ static void ui_message(void)
     band.height = BAND_ROWS;
     src = band;
     rubi_tp_copy_rows(&backup, &src, 0, BAND_ROWS);
+    /* needed: the no-OCR tier, the one that would have opened, and the reserve (design §12) */
     rubi_fmt(text, sizeof(text), "Rubi: not enough memory to open (P%d: %d KiB free, %u KiB needed)", H->partition,
-             (int)(H->largest / 1024), (unsigned)(H->full_need / 1024));
+             (int)(H->largest / 1024), (unsigned)((RUBI_TIER_NO_OCR + H->reserve) / 1024u));
     H->busy(MESSAGE_MS + 500); /* a fixed wait announces itself (design §6.6) */
     for (y = 0; y < BAND_ROWS && H->may_draw(); y++)
         for (x = 0; x < band.width; x++)
@@ -267,8 +288,12 @@ static void ui_message(void)
 
 static void ui_close(int write_marks, int reason)
 {
+#ifdef RUBI_SELFTEST
+    if (H->selftest && H->hang_ui == RUBI_HANG_CLOSE)
+        hang_until_abort("close"); /* the restore below must then write nothing */
+#endif
     restore();
-    dump("selftest_closed.raw", &shown);
+    dump(H->may_draw() ? "selftest_closed.raw" : "selftest_after.raw", &shown);
     H->end(reason, write_marks); /* open=0 and ok while frozen, then the release */
 }
 
@@ -302,22 +327,6 @@ static int ui_loop(void)
     }
 }
 
-#ifdef RUBI_SELFTEST
-static void hang(void)
-{
-    /* self-test only: RubiUi stops after the open (the watchdog test). block: it waits, no heartbeat; loop: it spins.
-     * Either way it notices the abort the watchdog sets and leaves the frame alone. */
-    ui_log("ui: self-test hang_ui = %s", H->hang_ui == RUBI_HANG_LOOP ? "loop" : "block");
-    if (H->hang_ui == RUBI_HANG_LOOP)
-        while (H->may_draw())
-            ;
-    else
-        while (H->may_draw())
-            sceKernelDelayThread(100000);
-    ui_log("ui: released by the watchdog: the frame is left to the game");
-}
-#endif
-
 static void ui_open(void)
 {
     char l2[64], l3[64], l4[64], clk[120];
@@ -345,6 +354,7 @@ static void ui_open(void)
         return;
     }
     rubi_tp_copy_rows(&backup, &shown, 0, RUBI_FRAME_H); /* the game's frame, exactly, for the close */
+    dump("selftest_backup.raw", &backup);
     if (!H->may_draw())
         return;
     H->opened(); /* open=1, while frozen */
@@ -360,8 +370,10 @@ static void ui_open(void)
     lines[n++] = clk;
     if (H->note)
         lines[n++] = rubi_note_message(H->note);
-    if (!draw_pattern(lines, n))
+    if (!draw_pattern(lines, n)) {
+        dump("selftest_after.raw", &shown); /* released while drawing: what the game's buffer holds now */
         return;
+    }
     ui_log("ui: drawn %u ms after the freeze; %s", (unsigned)(now_ms() - t_frozen), clk);
 #ifdef RUBI_SELFTEST
     if (H->selftest) {
@@ -371,14 +383,15 @@ static void ui_open(void)
         sceDisplayWaitVblankStart();
         sceDisplayGetFrameBuf(&top, &stride, &fmt, PSP_DISPLAY_SETBUF_IMMEDIATE);
         ui_log("ui: shown after a vblank: 0x%08x", (unsigned)(uint32_t)top);
-        dump("selftest_backup.raw", &backup);
         dump("selftest_open.raw", &shown);
     }
 #endif
     H->log_flush(); /* the game is frozen: the open's lines go to log.txt now */
 #ifdef RUBI_SELFTEST
-    if (H->selftest && H->hang_ui) {
-        hang();
+    if (H->selftest && (H->hang_ui == RUBI_HANG_BLOCK || H->hang_ui == RUBI_HANG_LOOP || H->hang_ui == RUBI_HANG_STUCK)) {
+        hang_until_abort("open");
+        while (H->hang_ui == RUBI_HANG_STUCK) /* never exits: the module must stay loaded */
+            sceKernelDelayThread(1000000);
         return;
     }
 #endif

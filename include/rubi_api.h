@@ -49,6 +49,7 @@ typedef struct RubiHost {
     uint32_t limit;        /* the bytes the UI module may hold in the extra pool, its image and stacks included */
     int32_t largest;       /* the partition's largest free block at the preflight */
     uint32_t full_need;    /* the full tier's need there (worst case + reserve), for the "OCR off" message */
+    uint32_t reserve;      /* the partition's reserve (design §3.4), for the message-only tier's message */
     int note;              /* RUBI_NOTE_* to say once at this open (the session line's), or 0 */
     /* blocks from the chosen partition's low end (plugin/mem.c); the UI module's ledger counts them (ui/mem.c) */
     void *(*alloc)(const char *name, uint32_t bytes, int *uid);

@@ -34,6 +34,10 @@ PPSSPP figure below is an emulator figure.
   `sceDisplayWaitVblankStartMulti(CB)`; the ten controller reads (`Peek/ReadBufferPositive/Negative`, their `…2`
   variants, `Peek/ReadLatch`); under PPSSPP also `sceKernelExitGame` and `sceKernelExitGameWithStatus`, which write
   `ok` there (PPSSPP runs no reboot phase).
+- **What took.** On a CFW the log says `hooks: N in the syscall table` (17 when all took) and, for an entry the
+  query did not find, `hook … : no syscall entry`: no game module imports that function, or another plugin owns the
+  entry. Calls through such an entry bypass the hook: no freeze there, and the buttons are not hidden there. The
+  overlay stays on as long as one display and one controller function took, or the CFW cannot say.
 - **Frames.** `tools/check_psp.py --hooks` holds every `hook_*` function and everything it calls to 256 B frames; the
   largest is `ctrl_filter`'s 72 B and the deepest hook chain 136 B [measured: the gate's psp lane]. The PPSSPP exit
   hooks are not `hook_*`: they write `boot.txt` as the game ends, the one write a game thread makes (AGENTS.md rule 6).
@@ -46,9 +50,13 @@ PPSSPP figure below is an emulator figure.
 3. **The load**: `sceKernelLoadModule("rubi_ui.prx")` with `mpidtext = mpiddata =` the partition and `position =
    PSP_SMEM_Low`, then `sceKernelStartModule` with `argp` = a pointer to the `RubiHost`. The UI module's start thread is
    declared at 0x77 with a 4 KiB stack; it checks the API version and starts RubiUi at 0x30 with a 32 KiB stack in the
-   same partition (`stackMpid`). RubiUi takes its base buffers (the frame backup, 522,240 B) and says it is ready.
-4. **The arm**: RubiMain rises to 0x2F (above RubiUi) and arms. From here to the release it runs the watchdog every
-   100 ms.
+   same partition (`stackMpid`). RubiUi takes its base buffers (the frame backup, 522,240 B [computed: budget
+   header]) and says it is ready. A missing `rubi_ui.prx` turns the overlay off for the session (`note=ui`); any other
+   load error fails this open only (`note=mem`).
+4. **The arm**: once 300 ms have passed since the chord (Rubi's chord window, so that ARK-4's exit chords can still
+   cancel the open), RubiMain rises to 0x2F (above RubiUi) and arms. From here to the release it runs the watchdog
+   every 100 ms and makes no file call: a write there could wait behind RubiUi's own Memory Stick call, and the
+   watchdog is what releases the game.
 5. **The freeze**: the next display call from a game thread in thread context (`sceKernelIsIntrContext() == 0`; PPSSPP
    lacks the call and skips the test) runs the original, then waits (not CB) on the event flag in 100 ms slices. A
    refused wait passes the call through and re-arms. While frozen, a display call from a game thread waits before its
@@ -62,7 +70,8 @@ PPSSPP figure below is an emulator figure.
    event flag releases the game, the pad drains, RubiMain returns to 0x77.
 8. **The unload** (RubiMain, after the release, once RubiUi has exited): `sceKernelStopModule` and
    `sceKernelUnloadModule`; the log line gives the `extra` pool's bytes and the partition's total free size before the
-   load and after the unload. No module-manager call is made while a game thread is held.
+   load and after the unload. Blocks RubiUi left behind are freed then and logged as a leak. No module-manager call
+   is made while a game thread is held.
 
 If no display call comes within 500 ms of the arm, the open is cancelled (`note=busy`); a busy GE, a refused frame or
 a refused buffer ends the open with the game released and the frame untouched.
@@ -78,7 +87,8 @@ ended, or 2 s passed since the heartbeat and past the step it announced, RubiMai
 4. goes to 0x76 for the rest of the session (design §6.1, review F25): one step above the dropped UI, below every game
    thread up to 0x75.
 
-The overlay is then off for the session (L and R pass straight through), and `note=wd` stays in RAM with the log line
+A RubiUi that ends before the freeze has the same effect. The overlay is then off for the session (L and R pass
+straight through), and `note=wd` stays in RAM with the log line
 until the exit's write: a write now could hang behind a UI stuck in a Memory Stick call. The module is unloaded only
 after RubiUi exits. A suspend's gap is not counted (`rubi_fz_gap`).
 
@@ -109,7 +119,9 @@ after RubiUi exits. A suspend's gap is not counted (`rubi_fz_gap`).
   ARK-4's hijack also runs on Rubi's own kernel-mode reads of the pad (the hooks' raw reads while an open is pending
   or the buttons drain, and RubiUi's input), which see every button, so its exit chords probably work while the
   overlay is open too [inference from ARK-4's code; the hardware test's step 5 checks the pending case].
-- **The intercept** (CFW only; PPSSPP lacks it): `sceCtrlSetButtonIntercept(0xFFFF, IGNORE)` at the freeze, each of
+- **The intercept** (CFW only; PPSSPP lacks it): `sceCtrlSetButtonIntercept(0xFFFF, IGNORE)` at the freeze, in the
+  same critical section as the freeze decision (and given back in the drain's or the pass's), so no release can come
+  between them; each of
   the 16 bits' previous mode saved with `sceCtrlGetButtonIntercept` and restored bit by bit after the drain, never a
   blanket NO_MASK [cited: uOFW `ctrl.c:1115-1160`]. RubiUi reads the kernel buffer, which the intercept does not touch.
 - **The latch**: for the bits the pad changes, `sceCtrlPeek/ReadLatch` get a latch made from the game's view (make and
@@ -146,7 +158,7 @@ tier, the largest free block, the clock line and the note, in an 8 × 8 font who
 size above 0, attribute 12 and a range outside P2 (physical addresses); free sizes are read only for a candidate that
 passed, as signed values. PPSSPP: P1 only, without a query. Reserves: P9 1 MiB, P11 and P8 512 KiB, PPSSPP's P1 256 KiB
 [estimates, budget header]. Tiers against the largest block minus the reserve: full (2,410,827 B), no OCR (1,771,520 B),
-message only (397,312 B), else log only. The best tier wins, then the order. Host-tested: ARK-4 normal, with the ISO
+message only (397,312 B) [computed: budget header], else log only. The best tier wins, then the order. Host-tested: ARK-4 normal, with the ISO
 cache, high memory with the ISO cache, a partition inside P2, a wrong attribute, the tier edges, an error code as a
 free size, a PSP-1000 (no free-size call at all), PPSSPP.
 
@@ -178,6 +190,10 @@ rubisess1 open=0 note=-                                                         
   in, **stage 4 (`ok`)** at the first close (while frozen) or at the exit: `module_reboot_phase` (exported) at phase 3 on
   a CFW, `sceKernelExitGame` under PPSSPP. At phase 3 no new file or module call is started by Rubi's threads, a write
   in flight may finish (at most 1 s), then `ok`, `open=0`, the note and the log ring are written. No module-manager call.
+- **A power-off is not a crash** (design §12): after Rubi's decision, a previous normal start that reached stage 2
+  with `open=0` and did not complete keeps its failure count (`core/bootrec.c`, host-tested: power-off then
+  power-off is never sticky; power-off then a crash at start counts one failure). It still costs one safe start. The
+  log says `boot.txt: hooks in, overlay closed, no exit (a power-off?): no failure counted`.
 - **The session line** (`core/session.c`): `open=1` after the freeze and `open=0` before the release, both while frozen;
   a start that finds `open=1` keeps the overlay off for that session (L and R straight through) and leaves
   `note=open`. Notes: `wd` (the watchdog released the game), `busy` (no frame within 0.5 s), `mem` (not enough memory),
@@ -192,15 +208,28 @@ Self-test builds only (`RUBI_SELFTEST=1`, never released) read `selftest.ini`:
 ```ini
 frame=300 buttons=L|R      ; from frame 300 on, the pad is L + R
 frame=306 buttons=         ; released
-hang_ui = block            ; RubiUi stops after the open (block: waits; loop: spins), for the watchdog test
+hang_ui = block            ; RubiUi stops, for the watchdog tests: after the open (block: waits; loop: spins;
+                           ; stuck: waits and never exits), inside the drawing (draw) or at the close (close)
 ```
 
 A frame is a vblank since the resident module started (`sceDisplayGetVcount`). From the first step on, the script
 stands in for the pad: the hooks give its buttons to the game while the overlay is closed, and `RubiHost.input` gives
 them to the overlay. Button names: L, R, START, SELECT, UP, DOWN, LEFT, RIGHT, CROSS, CIRCLE, SQUARE, TRIANGLE, HOME,
-NOTE, any case. The self-test UI module also writes `selftest_backup.raw`, `selftest_open.raw` and
-`selftest_closed.raw` (a 16 B header, then the pixels); the PPSSPP tests read them, and nothing made from them is
-committed.
+NOTE, any case. The self-test UI module also writes `selftest_backup.raw`, `selftest_open.raw`,
+`selftest_closed.raw` and, after a watchdog release, `selftest_after.raw` (the game's buffer then); a 16 B header,
+then the pixels. The PPSSPP tests read them, and nothing made from them is committed. These writes, and the self-test
+build's lines about thread priorities and the release, are self-test only (the build is never released).
+
+## The debug build
+
+The `-debug` zip's `rubi.prx` (`RUBI_DEBUG=1`) stays part 1's memory probe build: it has no overlay (no hooks, no
+RubiUi), and its start writes `ok` at once, as before this part. The zip still carries `rubi_ui.prx`, which it does not
+load. The reason is the module's row: the release build needs 45,568 B and the self-test build 49,152 B [measured:
+check_ledger.py], and the debug build with the overlay needed about 61,184 B [measured], over every row the kernel
+pool's 80 KiB limit allows (59.5 KiB at most). This part raises the row from 48 to 52 KiB: the PRX file sets the load
+peak, and its relocations (9,488 B of the release build [measured: psp-readelf]) were not in the design's estimate.
+The hooks part's 8 KiB ring and code will not fit in what is left (7,680 B under the pool's limit): the lead decides
+the pool's limit, or a slimmer probe, before the debug build gets the overlay.
 
 ## What PPSSPP cannot show
 
@@ -221,8 +250,11 @@ PPSSPP 1.20.4 runs the PPSSPP paths only. These need the owner's PSP:
 
 ## The hardware test (for the lead's test issue)
 
-Install `rubi.prx` and `rubi_ui.prx` in `SEPLUGINS/rubi/`, with `game, rubi/rubi.prx, on` in `SEPLUGINS/PLUGINS.TXT`
-(ARK-4). Delete an old `boot.txt` first.
+Install the normal zip (not `-debug`: it has no overlay), so `rubi.prx` and `rubi_ui.prx` are in `SEPLUGINS/rubi/`,
+with `game, rubi/rubi.prx, on` in `SEPLUGINS/PLUGINS.TXT` (ARK-4). Delete an old `boot.txt` first.
+
+0. Start a game, wait for a text screen, and quit from the HOME menu without pressing L + R. `boot.txt`'s first line
+   must say `stage=4`: the firmware's reboot phase wrote it.
 
 1. Start a game and wait for a text screen. Press **L + R**. You should see the game dimmed, with a white box that
    shows the game's ID, `Rubi for PSP test pattern`, the partition and tier, the free memory and a clock line. The
@@ -230,17 +262,19 @@ Install `rubi.prx` and `rubi_ui.prx` in `SEPLUGINS/rubi/`, with `game, rubi/rubi
 2. Press **L + R** again: the box goes away and the game goes on from where it was.
 3. Press **L + R**, then **HOME**: the box closes first, then the HOME menu appears. Choose **Quit Game**.
 4. Look at `SEPLUGINS/rubi/boot.txt`: the first line must say `stage=4`, the second `rubisess1 open=0`.
-5. Start the game again, hold **L + R**, then press **START + DOWN**: ARK-4 must exit to its launcher (the overlay
-   does not open). Start the game again.
+5. Start the game again, press **L + R**, and within about a third of a second **START**, then **DOWN**: ARK-4
+   must exit to its launcher, and the box must not open. (Pressed more slowly, the box opens first; then tell us
+   whether ARK-4 still exits.) Start the game again.
 6. Tap **L** alone in the game (for example the backlog): it should still work, a little late.
-7. With the box open, suspend the PSP (power switch down), resume: the box must be gone and the game running.
+7. With the box open, press **×** and **○** a few times, then close the box: the game must not have reacted to them.
+   Open the box again, suspend the PSP (power switch down) and resume: the box must be gone and the game running.
 8. Hold **L** while starting a game: Rubi stays off (`log.txt`: `L held at start`).
 
-Send `log.txt` and `boot.txt`. `log.txt` must show: `hooks (syscall table): 7 display, 10 controller`; the
-`preflight p9/p11/p8` lines (free sizes, reserve, tier); `rubi_ui.prx loaded into pN`; `armed … ms`,
-`frozen: in sceDisplay…`, `drawn … ms after the freeze`; the clock line; `extra pool after the close: 0 B in 0
-blocks; pN free X B before the load, X B after the unload` (the same X twice); after step 5 `last end: exit chord`;
-after step 7 `ui: closing for a suspend`.
+Send `log.txt` and `boot.txt`. `log.txt` must show: `hooks: 17 in the syscall table`; the `preflight p9/p11/p8` lines
+(free sizes, reserve, tier); `rubi_ui.prx loaded into pN`; `armed … ms`, `frozen: in sceDisplay…`, `drawn … ms
+after the freeze`; the clock line; `extra pool after the close: 0 B, 0 blocks; pN free X B before, X B after` (the
+same X twice); after step 0 `exit: boot.txt ok, open=0, note=-; the overlay was closed`; after step 5
+`last end: exit chord` or `the overlay was opening`; after step 7 `ui: closing for a suspend`.
 
 ## Where this part follows a different road than the design text
 
@@ -257,3 +291,10 @@ after step 7 `ui: closing for a suspend`.
 - **`boot.txt` is 224 B** with the session line (design §12's "second fixed-size line").
 - **The exit also appends the log ring** (the watchdog's line among it), as design §6.1 keeps it "for the reboot
   phase's write".
+- **The arm waits 300 ms after the chord**, so that ARK-4's exit chords cancel a pending open.
+- **The debug build has no overlay**, and the module's row is 52 KiB (see "The debug build").
+- **The power-off rule** of design §12 is here, not in the settings part: this part moves `ok` to the exit, which
+  makes the rule necessary.
+- **Later**: the clock is restored with the PLL set to the CPU clock (`scePowerSetClockFrequency(cpu, cpu, bus)`); a
+  game that ran its CPU below its PLL gets its PLL changed. The OCR part, which keeps the clock up for its job,
+  reads the PLL too (pspsdk's `scePower_driver` stubs lack the PLL query).

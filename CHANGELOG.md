@@ -9,7 +9,9 @@
   draws a test pattern over the dimmed frame, with a watchdog that gives the game back after 2 s without an answer;
   the preflight (P9, P11, P8, their reserves and tiers); HOME and a suspend close the overlay first; `boot.txt` gets
   `ok` at the first close or the exit (the firmware's reboot phase) and a second line with the session mark
-  (`open=0/1`) and a note. Not run on a PSP yet.
+  (`open=0/1`) and a note; a power-off after the hooks went in, with the overlay closed, costs one safe start but
+  counts no failure. The normal zip has the overlay; the `-debug` zip stays the memory probe build (docs/display.md).
+  Not run on a PSP yet.
 - Dictionary lookups and sentence readings, for the overlay (`ui/dict.c`, `ui/readings.c`): Rubi for Vita's lookup and
   readings code, unchanged, on Rubi's `.vjdict` files in the data directory's `dict/` (`plaintext.vjdict` and
   `vndb-names.vjdict` by default, with `names_first`), read with the PSP's kernel file calls; Rubi's popup entry

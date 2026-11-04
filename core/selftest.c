@@ -127,7 +127,12 @@ int rubi_selftest_parse(const char *text, int len, RubiScript *out)
             }
             out->step[out->n++] = st;
         } else if (key_value(s, n, "hang_ui", &v, &vlen)) {
-            out->hang_ui = same(v, vlen, "block") ? RUBI_HANG_BLOCK : same(v, vlen, "loop") ? RUBI_HANG_LOOP : 0;
+            static const char *const names[] = {"none", "block", "loop", "stuck", "draw", "close"};
+            int k;
+            out->hang_ui = RUBI_HANG_NONE;
+            for (k = 1; k < (int)(sizeof(names) / sizeof(names[0])); k++)
+                if (same(v, vlen, names[k]))
+                    out->hang_ui = k;
         }
     }
     return out->n;

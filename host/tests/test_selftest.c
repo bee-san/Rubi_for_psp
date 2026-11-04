@@ -34,6 +34,10 @@ int main(void)
                 "frame=30 buttons=R extra\nframe=40 buttons=none\nhang_ui = loop\n", &sc) == 2);
     CHECK(sc.errors == 4 && sc.first_bad == 2 && sc.step[1].frame == 40 && sc.step[1].buttons == 0);
     CHECK(sc.hang_ui == RUBI_HANG_LOOP);
+    CHECK(parse("hang_ui = stuck\n", &sc) == 0 && sc.hang_ui == RUBI_HANG_STUCK);
+    CHECK(parse("hang_ui = draw\n", &sc) == 0 && sc.hang_ui == RUBI_HANG_DRAW);
+    CHECK(parse("hang_ui = close\n", &sc) == 0 && sc.hang_ui == RUBI_HANG_CLOSE);
+    CHECK(parse("hang_ui = nonsense\n", &sc) == 0 && sc.hang_ui == RUBI_HANG_NONE);
     /* too many steps: the rest are refused, never written past the table */
     {
         char big[RUBI_SCRIPT_MAX * 32 + 64];

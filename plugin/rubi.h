@@ -87,6 +87,7 @@ extern RubiState g_rubi;
 /* log.c: lines go into a 2 KiB ring in the module's bss; rubi_log_flush appends it to log.txt. */
 void rubi_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int rubi_log_flush(void);
+int rubi_log_flushing(void); /* a flush is writing (the exit waits for it) */
 void rubi_log_trim_at_start(void);
 
 /* io.c: whole-file helpers on the kernel's file API. */
@@ -150,6 +151,7 @@ int rubi_mem_ui_unload(SceUID mod);
 void rubi_mem_extra_set(int pid);
 void *rubi_mem_extra_alloc(const char *name, uint32_t bytes, int *uid);
 void rubi_mem_extra_free(int uid);
+void rubi_mem_extra_free_all(void); /* the reap: what RubiUi left behind */
 int rubi_mem_extra_outstanding(uint32_t *bytes);
 
 /* sync.c: the critical section and $k1 (a syscall hook calls the kernel with $k1 = 0, so pointers to its own stack pass

@@ -3,7 +3,12 @@ TARGET = rubi
 RUBI = ../third_party/Rubi_for_vita
 # shared.c compiles core/ and the Rubi for Vita files the resident module needs into this directory (the
 # submodules are never written to).
-OBJS = main.o mem.o log.o io.o boot.o probe.o discid.o shared.o sync.o hooks.o overlay.o sysevent.o
+OBJS = main.o mem.o log.o io.o boot.o probe.o discid.o shared.o sync.o
+# The overlay's machinery (docs/display.md) in the release and self-test builds. The debug build stays part 1's memory
+# probe build: with both it would need about 61 KB, over the module's 48 KiB row (docs/display.md, "The debug build").
+ifneq ($(RUBI_DEBUG),1)
+OBJS += hooks.o overlay.o sysevent.o
+endif
 INCDIR = ../include $(RUBI)/core $(RUBI)/kernel
 # -fno-builtin-memset: gcc may reuse memset's return value as the pointer (C says it returns its first argument), and
 # PPSSPP 1.20.4's kernel memset returns 0 [cited: PPSSPP v1.20.4 Core/HLE/sceKernelInterrupt.cpp:893-899]; a loop

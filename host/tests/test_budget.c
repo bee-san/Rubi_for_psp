@@ -21,7 +21,7 @@ int main(void)
     CHECK(RUBI_TIER_NO_OCR == 1771520u);
     CHECK(RUBI_TIER_MESSAGE == 364544u);
     CHECK(RUBI_WORST_EXTRA + RUBI_RESERVE_P9 == 3459403u);
-    CHECK(RUBI_WORST_KERNEL == 70144u);
+    CHECK(RUBI_WORST_KERNEL == 74240u); /* design §3.3's 70,144 B with the display part's 52 KiB module row */
     /* the debug build's probe phase: the test module, its entry threads, a 32 KiB thread, the read buffer, a 565 frame */
     CHECK(RUBI_BUDGET_XP_FRAME == 278528u);
     CHECK(RUBI_WORST_EXTRA_PROBE == 708608u);

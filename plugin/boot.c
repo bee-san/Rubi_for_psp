@@ -28,15 +28,18 @@ int rubi_boot_init(void)
 {
     char path[RUBI_PATH_MAX + 16], text[FILE_BYTES + 1];
     VjoBootRecord prev;
-    int n, have, open = 0, note = RUBI_NOTE_NONE;
+    int n, have, session, open = 0, note = RUBI_NOTE_NONE;
     rubi_path(path, sizeof(path), "boot.txt");
     n = rubi_io_read(path, text, FILE_BYTES);
     have = n > 0 && vjo_boot_parse(text, n, &prev) == 0;
-    if (n > 0 && rubi_session_parse(text, n, &open, &note) == 0) {
+    session = n > 0 && rubi_session_parse(text, n, &open, &note) == 0;
+    if (session) {
         sess_open = open; /* kept as it is until a normal start acts on it (rubi_session_start) */
         g_rubi.note = note;
     }
     vjo_boot_decide(have ? &prev : NULL, RUBI_BOOT_API, &rec);
+    if (have && rubi_boot_poweroff_adjust(&prev, session, open, &rec))
+        rubi_log("boot.txt: hooks in, overlay closed, no exit (a power-off?): no failure counted");
     write_record();
     return rec.mode == VJO_BOOT_SAFE;
 }
@@ -104,16 +107,20 @@ void rubi_exit_marks(void)
     if (g_rubi.rebooting)
         return;
     g_rubi.rebooting = 1;
-    for (i = 0; i < 100 && g_rubi.io_busy > 0; i++)
-        sceKernelDelayThread(10000); /* a card or history.csv write in flight finishes, at most 1 s */
-    if (g_rubi.io_busy > 0)
+    for (i = 0; i < 100 && (g_rubi.io_busy > 0 || rubi_log_flushing()); i++)
+        sceKernelDelayThread(10000); /* a card, history.csv or log write in flight finishes, at most 1 s */
+    if (g_rubi.io_busy > 0 || rubi_log_flushing())
         rubi_log("exit: a write was still in flight after 1 s");
     sess_open = 0;
     vjo_boot_mark(&rec, 4);
     write_record();
+#ifndef RUBI_DEBUG
     /* the hooks never log (a game thread): what the overlay was doing is said here, e.g. an exit chord's cancel */
     rubi_log("exit: boot.txt ok, open=0, note=%s; the overlay was %s (last end: %s)", rubi_note_code(g_rubi.note),
              g_rubi.fz.state == RUBI_FZ_IDLE ? "closed" : g_rubi.fz.state == RUBI_FZ_RELEASED ? "closing" : "opening",
              rubi_fz_reason_name(g_rubi.fz.reason));
+#else
+    rubi_log("exit: boot.txt ok, open=0");
+#endif
     rubi_log_flush();
 }

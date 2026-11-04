@@ -324,7 +324,11 @@ def host_assignments(root: Path = ROOT) -> dict:
     api = (root / "include" / "rubi_api.h").read_text()
     fields = set(re.findall(r"\(\*(\w+)\)\s*\(", api[api.index("typedef struct RubiHost"):]))
     src = (root / "plugin" / "overlay.c").read_text()
-    return {f: fn for f, fn in re.findall(r"\bhost\.(\w+)\s*=\s*([A-Za-z_]\w*)\s*;", src) if f in fields}
+    found = dict(re.findall(r"\bhost\.(\w+)\s*=\s*([A-Za-z_]\w*)\s*;", src))  # assignments
+    m = re.search(r"static RubiHost host = \{(.*?)\};", src, re.S)  # and the static initializer
+    if m:
+        found.update(re.findall(r"\.(\w+)\s*=\s*([A-Za-z_]\w*)\s*,", m.group(1)))
+    return {f: fn for f, fn in found.items() if f in fields}
 
 
 def check_host(su_dirs) -> tuple:

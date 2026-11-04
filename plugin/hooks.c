@@ -68,10 +68,11 @@ static int display_enter(int *thread, int call)
     if (act == RUBI_FZ_FREEZE) {
         rubi_pad_masked(&g_rubi.pad);
         g_rubi.frozen_call = call;
+        /* in the same critical section as the freeze: no release and no drain can come between them (the driver's
+         * intercept calls only suspend interrupts themselves, which nests) */
+        intercept_apply();
     }
     rubi_unlock(s);
-    if (act == RUBI_FZ_FREEZE)
-        intercept_apply();
     return act;
 }
 
@@ -184,7 +185,8 @@ static uint32_t ic_set(void *c, uint32_t b, uint32_t m)
 }
 static const RubiInterceptOps ic_ops = {ic_get, ic_set, NULL};
 
-/* The freezing display call (a game thread): every game button IGNOREd by the driver too, each bit's mode saved. */
+/* The freezing display call (a game thread, interrupts suspended): every game button IGNOREd by the driver too, each
+ * bit's mode saved. */
 static void intercept_apply(void)
 {
     uint32_t k1;
@@ -206,9 +208,9 @@ void rubi_pad_release(int drain)
 {
     unsigned s = rubi_lock();
     rubi_pad_close(&g_rubi.pad, drain);
-    rubi_unlock(s);
     if (!drain && g_rubi.intercept.applied)
-        rubi_hooks_intercept_restore(); /* the exit chord passes at once */
+        rubi_hooks_intercept_restore(); /* everything passes at once */
+    rubi_unlock(s);
 }
 
 static void pad_event(int ev)
@@ -237,11 +239,7 @@ static void pad_event(int ev)
         sceKernelSetEventFlag(g_rubi.evf_main, RUBI_EV_WAKE);
         rubi_k1_restore(k1);
         break;
-    case RUBI_PAD_EV_DRAINED:
-        if (g_rubi.intercept.applied)
-            rubi_hooks_intercept_restore(); /* on the game's thread: the buttons never depend on RubiMain */
-        break;
-    default:
+    default: /* RUBI_PAD_EV_DRAINED: the intercept was given back where the drain was seen */
         break;
     }
 }
@@ -282,6 +280,8 @@ static int ctrl_filter(int ret, void *data, int size, int negative)
                 p[10] = p[11] = 128;
         }
     }
+    if (ev == RUBI_PAD_EV_DRAINED && g_rubi.intercept.applied)
+        rubi_hooks_intercept_restore(); /* on the game's thread, in the drain's critical section */
     rubi_unlock(s);
     if (ev)
         pad_event(ev);
@@ -304,6 +304,8 @@ static int latch_filter(int ret, SceCtrlLatch *l)
     s = rubi_lock();
     cur = rubi_pad_sample(&g_rubi.pad, raw, now, &ev);
     rubi_pad_latch(&g_rubi.pad, (const RubiLatch *)l, cur, (RubiLatch *)l);
+    if (ev == RUBI_PAD_EV_DRAINED && g_rubi.intercept.applied)
+        rubi_hooks_intercept_restore();
     rubi_unlock(s);
     if (ev)
         pad_event(ev);
@@ -401,6 +403,9 @@ static int install_cfw(void)
             confirmed++;
         else if ((uint32_t)q == E_NOT_LINKED)
             unknown++;
+        else /* calls through it bypass the hook: no freeze there, buttons not hidden there (docs/display.md) */
+            rubi_log("hook %s 0x%08X: no syscall entry (0x%08x)",
+                     lib_names[defs[i].lib], (unsigned)defs[i].nid, (unsigned)q);
     }
     rubi_log("hooks: %d in the syscall table%s", confirmed, unknown ? " (the CFW cannot say for some)" : "");
     if (!confirmed && !unknown)
@@ -503,11 +508,11 @@ void rubi_hooks_uninstall(void)
     unsigned s = rubi_lock();
     rubi_fz_end(&g_rubi.fz, RUBI_END_CLOSE, rubi_now_us());
     rubi_pad_close(&g_rubi.pad, 0);
+    if (g_rubi.intercept.applied)
+        rubi_hooks_intercept_restore();
     rubi_unlock(s);
     if (g_rubi.evf_freeze >= 0)
         sceKernelSetEventFlag(g_rubi.evf_freeze, RUBI_EV_RELEASE);
-    if (g_rubi.intercept.applied)
-        rubi_hooks_intercept_restore();
     for (i = 0; i < NDEFS; i++) {
         if (patched[i])
             sctrlHENPatchSyscall(defs[i].hook, *defs[i].orig);

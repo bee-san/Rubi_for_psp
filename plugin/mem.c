@@ -293,6 +293,14 @@ void rubi_mem_extra_free(int uid)
         }
 }
 
+void rubi_mem_extra_free_all(void)
+{
+    int i;
+    for (i = 0; i < EXTRA_BLOCKS; i++)
+        if (extra[i].bytes)
+            rubi_mem_extra_free(extra[i].uid);
+}
+
 int rubi_mem_extra_outstanding(uint32_t *bytes)
 {
     int i, n = 0;

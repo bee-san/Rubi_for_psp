@@ -3,7 +3,9 @@
  *
  *     frame=300 buttons=L|R
  *     frame=306 buttons=
- *     hang_ui = block          ; the watchdog test: RubiUi stops after the open (block: waits; loop: spins)
+ *     hang_ui = block          ; the watchdog tests: RubiUi stops after the open (block: waits without a
+ *                              ; heartbeat; loop: spins; stuck: waits and never exits after the release; draw: stops
+ *                              ; after the first band of the pattern; close: stops at the close, before the restore)
  *
  * A frame is a vblank since the resident module started (sceDisplayGetVcount), so frames keep counting while the
  * game is frozen. From the first step on, the script stands in for the pad: the controller hooks give its buttons to
@@ -15,7 +17,7 @@
 
 #define RUBI_SCRIPT_MAX 48
 
-enum { RUBI_HANG_NONE = 0, RUBI_HANG_BLOCK, RUBI_HANG_LOOP };
+enum { RUBI_HANG_NONE = 0, RUBI_HANG_BLOCK, RUBI_HANG_LOOP, RUBI_HANG_STUCK, RUBI_HANG_DRAW, RUBI_HANG_CLOSE };
 
 typedef struct {
     uint32_t frame;

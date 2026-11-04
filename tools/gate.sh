@@ -118,9 +118,10 @@ else
   fi
   if [ $psp_ok = 1 ]; then
     for v in $BUILDS; do
-      src=(--src plugin); [ $v = debug ] && src+=(--src plugin/debug)
-      # the resident module: its threads, its hooks' frames (<= 256 B) and its RubiHost callbacks' chains
-      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su "${src[@]}" --hooks --host \
+      # the resident module: its threads, and (the debug build has no overlay) its hooks' frames (<= 256 B) and its
+      # RubiHost callbacks' chains
+      src=(--src plugin --hooks --host); [ $v = debug ] && src=(--src plugin --src plugin/debug)
+      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su "${src[@]}" \
         >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
       python3 tools/check_psp.py --module ui build/psp/ui/$v/rubi_ui.elf --su build/psp/ui/$v/su --src ui \
         >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }

@@ -73,6 +73,8 @@ int rubi_log_flush(void)
     return rc;
 }
 
+int rubi_log_flushing(void) { return flushing; }
+
 /* At start, before the game runs: a log.txt over 64 KiB becomes log.old.txt (replacing the older one), one rename
  * and no copy (design §11). */
 void rubi_log_trim_at_start(void)

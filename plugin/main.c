@@ -90,7 +90,7 @@ static void read_script(void)
     if (n <= 0)
         return;
     rubi_selftest_parse(script_text, n, &g_rubi.script);
-    rubi_log("selftest.ini: %d steps, %d lines refused (the first: %d), hang_ui %d; frame 0 is vcount %u",
+    rubi_log("selftest.ini: %d steps, %d refused (line %d), hang_ui %d; frame 0 is vcount %u",
              g_rubi.script.n, g_rubi.script.errors, g_rubi.script.first_bad, g_rubi.script.hang_ui,
              (unsigned)g_rubi.vcount0);
 }
@@ -105,11 +105,15 @@ static int rubi_main(SceSize args, void *argp)
     (void)args;
     (void)argp;
     for (;;) {
+        uint32_t now;
+#ifdef RUBI_DEBUG
+        sceKernelDelayThread(RUBI_FZ_SLICE_US); /* no overlay in the debug build: nothing wakes RubiMain early */
+#else
         u32 bits = 0;
         SceUInt timeout = RUBI_FZ_SLICE_US;
-        uint32_t now;
         sceKernelWaitEventFlag(g_rubi.evf_main, RUBI_EV_WANT | RUBI_EV_WAKE, PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,
                                &bits, &timeout);
+#endif
         if (g_rubi.rebooting) { /* the reboot phase: no new file or module call */
             sceKernelDelayThread(1000000);
             continue;
@@ -122,7 +126,9 @@ static int rubi_main(SceSize args, void *argp)
             rubi_unlock(s);
         }
         last = now;
+#ifndef RUBI_DEBUG
         rubi_overlay_step();
+#endif
 #ifdef RUBI_SELFTEST
         /* the probe again while the game runs, and RubiMain's free stack (PPSSPP shows only our share: its firmware
          * calls do not run on the guest stack) */
@@ -140,8 +146,7 @@ static int rubi_main(SceSize args, void *argp)
         (void)start;
 #endif
 #ifdef RUBI_DEBUG
-        if (g_rubi.fz.state == RUBI_FZ_IDLE)
-            rubi_debug_step(); /* the memory probe: never during an open, which owns the extra pool then */
+        rubi_debug_step(); /* the memory probe: one step at a time (the debug build has no overlay) */
 #endif
     }
     return 0;
@@ -185,6 +190,7 @@ int module_start(SceSize args, void *argp)
 #ifdef RUBI_SELFTEST
     read_script();
 #endif
+#ifndef RUBI_DEBUG
     rubi_session_start(); /* open=1 left by the last session keeps the overlay off this time */
     g_rubi.evf_freeze = sceKernelCreateEventFlag("RubiFreeze", PSP_EVENT_WAITMULTIPLE, 0, NULL);
     g_rubi.evf_main = sceKernelCreateEventFlag("RubiMain", PSP_EVENT_WAITMULTIPLE, 0, NULL);
@@ -194,6 +200,7 @@ int module_start(SceSize args, void *argp)
         rubi_log("event flags not created: 0x%08x, 0x%08x", (unsigned)g_rubi.evf_freeze, (unsigned)g_rubi.evf_main);
         return inert("no event flags: Rubi stays off for this game session");
     }
+#endif
     th = rubi_thread_create(RUBI_ITEM_RESIDENT_STACK, "RubiMain", rubi_main, RUBI_PRIO_MAIN, RUBI_STACK_RESIDENT);
     if (th < 0) {
         /* Without its thread the module cannot work: unload complete, so a memory shortage costs no safe start. */
@@ -202,11 +209,12 @@ int module_start(SceSize args, void *argp)
     }
     main_thread = th;
     g_rubi.main_thread = th;
+#ifndef RUBI_DEBUG
     if (g_rubi.overlay_off)
         g_rubi.pad.enabled = 0; /* L and R pass straight through */
     if (rubi_hooks_install() < 0 && !g_rubi.overlay_off) {
         g_rubi.overlay_off = 1;
-        g_rubi.overlay_off_why = "the display and controller hooks are not all in place";
+        g_rubi.overlay_off_why = "the hooks are not all in place";
         g_rubi.pad.enabled = 0;
     }
     if (g_rubi.overlay_off)
@@ -214,6 +222,11 @@ int module_start(SceSize args, void *argp)
     rubi_sysevent_install();
     /* Stage 2: the hooks are in (design §12). The first close or the exit writes ok. A write at start. */
     rubi_boot_mark(2);
+#else
+    /* The debug build installs no hook (part 1's memory probe build): its start is complete once module_start has
+     * run, as before the display part; its probe guards its own steps (probe.txt). A write at start. */
+    rubi_boot_mark(4);
+#endif
     sceKernelStartThread(th, 0, NULL);
     rubi_log("ledger: kernel %u B (module %u, stack %u), game %u B",
              (unsigned)rubi_ledger_pool_current(&g_rubi.ledger, RUBI_POOL_KERNEL),
@@ -247,8 +260,10 @@ int module_stop(SceSize args, void *argp)
      * finds the game released, the hooks given back and no thread of ours left running in unloaded code. The UI
      * module, if one is loaded, stays (RubiMain unloads it only after RubiUi exits). */
     if (main_thread >= 0) {
+#ifndef RUBI_DEBUG
         rubi_hooks_uninstall();
         rubi_sysevent_uninstall();
+#endif
         rubi_thread_delete(RUBI_ITEM_RESIDENT_STACK, main_thread, RUBI_STACK_RESIDENT);
     }
     main_thread = -1;
