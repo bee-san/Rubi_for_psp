@@ -80,6 +80,61 @@ def main() -> int:
     extra = edit("#define RUBI_BUDGET_K_FIRMWARE", "#define RUBI_BUDGET_K_NEW 1024u\n#define RUBI_BUDGET_K_FIRMWARE")
     r = ledger(tree(extra, {}))
     expect(r.returncode == 1 and "RUBI_WORST_KERNEL is" in r.stdout, "an item missing from a pool's sum fails", r.stdout)
+    # the wrappers' item tables: a literal budget, a row of another pool, and two items on one row all fail
+    for table, want in [('{"x", RUBI_POOL_KERNEL, 40u * 1024u},', "not one RUBI_BUDGET_K_* row"),
+                        ('{"x", RUBI_POOL_KERNEL, RUBI_BUDGET_XB_FONT},', "not one RUBI_BUDGET_K_* row"),
+                        ('{"a", RUBI_POOL_KERNEL, RUBI_BUDGET_K_MAIN_STACK}, {"b", RUBI_POOL_KERNEL, RUBI_BUDGET_K_MAIN_STACK},',
+                         "share the row RUBI_BUDGET_K_MAIN_STACK")]:
+        r = ledger(tree(BUDGET, {"plugin/mem.c": "static const RubiLedgerItem items[] = {" + table + "};\n"}))
+        expect(r.returncode == 1 and want in r.stdout, f"the item table check: {want}", r.stdout)
+    r = ledger(tree(BUDGET, {"plugin/mem.c": 'static const RubiLedgerItem items[] = {{"m", RUBI_POOL_KERNEL, RUBI_BUDGET_K_MODULE},'
+                                             ' {"s", RUBI_POOL_KERNEL, RUBI_BUDGET_K_MAIN_STACK}};\n'}))
+    expect(r.returncode == 0, "a correct item table passes", r.stdout)
+    # the link map: an object outside the scanned directory that references an allocator, and a non-stub archive member
+    t = Path(tempfile.mkdtemp(prefix="rubi-map-"))
+    (t / "plugin").mkdir()
+    (t / "compat").mkdir()
+    (t / "x.c").write_text("int sceKernelAllocPartitionMemory(int, const char *, int, unsigned, void *);\n"
+                           "int use(void) { return sceKernelAllocPartitionMemory(1, \"x\", 0, 16, 0); }\n")
+    (t / "y.c").write_text("int harmless(void) { return 1; }\n")
+    subprocess.run(["cc", "-c", str(t / "x.c"), "-o", str(t / "compat" / "x.o")], check=True)
+    subprocess.run(["cc", "-c", str(t / "y.c"), "-o", str(t / "y.o")], check=True)
+    subprocess.run(["ar", "rc", str(t / "libpspsdk.a"), str(t / "y.o")], check=True)
+    subprocess.run(["ar", "rc", str(t / "libpspkernel.a"), str(t / "y.o")], check=True)
+    (t / "plugin" / "rubi.map").write_text(f"LOAD ../compat/x.o\n{t}/libpspsdk.a(y.o)\n{t}/libpspkernel.a(y.o)\n")
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "check_ledger.py"), "--map", f"resident={t / 'plugin' / 'rubi.map'}",
+                        "--nm", "nm", "--ar", "ar"], capture_output=True, text=True)
+    expect(r.returncode == 1 and "compat/x.o: references sceKernelAllocPartitionMemory" in r.stdout
+           and "libpspsdk.a(y.o): an archive member that is not an import stub" in r.stdout
+           and "libpspkernel.a(y.o)" not in r.stdout, "the link map check", r.stdout + r.stderr)
+    # the stack chains (tools/check_psp.py): a missing entry, a chain over its limit, recursion, an unlisted indirect call
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_psp  # noqa: E402
+    ci = Path(tempfile.mkdtemp(prefix="rubi-ci-"))
+
+    def node(name, size):
+        return f'node: {{ title: "{name}" label: "{name}\\nx.c:1:1\\n{size} bytes (static)" }}\n'
+
+    def edge(a, b):
+        return f'edge: {{ sourcename: "{a}" targetname: "{b}" label: "x.c:1:1" }}\n'
+    (ci / "x.ci").write_text("graph: { title: \"x.c\"\n" + node("entry", 100) + node("deep", 900) + node("loop_a", 8)
+                             + node("loop_b", 8) + node("ind", 8) + edge("entry", "deep") + edge("deep", "sceIoOpen")
+                             + edge("loop_a", "loop_b") + edge("loop_b", "loop_a") + edge("ind", "__indirect_call") + "}\n")
+    budget = {"RUBI_STACK_RESIDENT": 8192}
+    errs, lines = check_psp.check_entries(["entry=4096"], [ci], budget)
+    expect(not errs and "1000 B of ours + 2048 B for the firmware = 3048 B" in lines[0], "a chain within its stack", str(lines))
+    errs, _ = check_psp.check_entries(["entry=2048"], [ci], budget)
+    expect(any("more than its 2048 B stack" in e for e in errs), "a chain over its stack", str(errs))
+    errs, _ = check_psp.check_entries(["missing=8192"], [ci], budget)
+    expect(any("no such function" in e for e in errs), "a missing entry fails", str(errs))
+    errs, _ = check_psp.check_entries(["loop_a=8192"], [ci], budget)
+    expect(any("recursion" in e for e in errs), "recursion fails", str(errs))
+    errs, _ = check_psp.check_entries(["ind=8192"], [ci], budget)
+    expect(any("indirect call" in e for e in errs), "an unlisted indirect call fails", str(errs))
+    src = Path(tempfile.mkdtemp(prefix="rubi-src-"))
+    (src / "m.c").write_text('th = rubi_thread_create(RUBI_ITEM_X, "RubiX", rubi_x_main, 0x77, RUBI_STACK_RESIDENT);\n')
+    got = check_psp.entries_from_source(src)
+    expect("rubi_x_main=RUBI_STACK_RESIDENT" in got and "module_stop=4096" in got, "entries from the code", str(got))
     print("checkers: " + ("FAIL" if fails else "PASS"))
     return 1 if fails else 0
 

@@ -124,7 +124,8 @@ def test_normal_start(args):
     check(len((r.dir / "boot.txt").read_bytes()) == 160 and rec.endswith("\n"), "boot.txt must be 160 B", r)
     if args.build == "selftest":
         check("memprobe 10s p1" in log, "the self-test build should log the probe again after 10 s", r)
-        check(re.search(r"RubiMain stack free: -?\d+ of 8192 B", log), "the self-test build logs RubiMain's free stack", r)
+        check(re.search(r"RubiMain stack free: (\d+ of 8192 B|not available here \(0x[0-9a-f]{8}\))", log),
+              "the self-test build logs RubiMain's free stack", r)
     else:
         check("memprobe 10s" not in log, "the release build must not log during play", r)
     return r
@@ -186,6 +187,30 @@ def test_disc_id_from_sfo(args):
     return r
 
 
+@selftest_only
+def test_reset_with_l_r(args):
+    """L + R held at start (self-test start_buttons) resets a sticky record: a normal start with a fresh record."""
+    r = boot(args, {"boot.txt": "vjoboot1 seq=9 mode=1 stage=1 inert=1 fault=0 failures=2 api=1 prev=0/1/0/0\n",
+                    "selftest.ini": "start_buttons = l+r\n"})
+    log, f = r.text("log.txt"), boot_fields(r.text("boot.txt"))
+    check("boot.txt was reset" in log and "memprobe start p1" in log, "the reset start should be a normal one", r)
+    check(f.get("seq") == "1" and f.get("mode") == "0" and f.get("failures") == "0" and f.get("stage") == "4",
+          "boot.txt should be fresh: seq=1 mode=0 failures=0 stage=4", r)
+    check(r.start_rc() == 0, f"module_start must return 0, got {r.start_rc()}", r)
+    return r
+
+
+@selftest_only
+def test_hold_l(args):
+    """L held at start: Rubi stays off, the record complete."""
+    r = boot(args, {"selftest.ini": "start_buttons = l\n"})
+    log, f = r.text("log.txt"), boot_fields(r.text("boot.txt"))
+    check("L held at start" in log and "memprobe" not in log, "hold L must skip Rubi without probing", r)
+    check(f.get("inert") == "1" and f.get("mode") == "0", "boot.txt should say mode=0 inert=1", r)
+    check(r.start_rc() == 1, f"module_start must return 1, got {r.start_rc()}", r)
+    return r
+
+
 def test_record_in_place(args):
     """boot.txt is overwritten in place: a longer old file keeps its size, and the record is read back."""
     old = "vjoboot1 seq=3 mode=0 stage=4 inert=0 fault=0 failures=0 api=1 prev=0/4/0/0\n" + "#" * 300 + "\n"
@@ -206,7 +231,8 @@ def test_log_rotation(args):
 
 
 TESTS = [test_normal_start, test_safe_after_incomplete, test_normal_after_safe, test_sticky_safe, test_homebrew_inert,
-         test_disc_id_fallback, test_disc_id_from_sfo, test_record_in_place, test_log_rotation]
+         test_disc_id_fallback, test_disc_id_from_sfo, test_reset_with_l_r, test_hold_l, test_record_in_place,
+         test_log_rotation]
 
 
 def main():
@@ -234,7 +260,7 @@ def main():
         except Exception as e:  # noqa: BLE001 - report every failure, then fail the run
             failed += 1
             print(f"FAIL {t.__name__}: {e}")
-    print(f"ppsspp ({args.build}): {ran - failed} passed, {failed} failed")
+    print(f"ppsspp {args.build}: {ran - failed} passed, {failed} failed")
     sys.exit(1 if failed or ran == 0 else 0)
 
 

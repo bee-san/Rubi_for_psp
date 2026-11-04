@@ -59,6 +59,8 @@ else
   for v in release selftest; do
     st=0; [ $v = selftest ] && st=1
     if make -C plugin clean > /dev/null 2>&1 && make -C plugin -j "$JOBS" RUBI_SELFTEST=$st > "$LOGS/psp-$v.log" 2>&1; then
+      # the link map's objects are on disk only now: check what the linker used before the next clean
+      python3 tools/check_ledger.py --map resident=plugin/rubi.map > "$LOGS/ledger-map-$v.log" 2>&1
       mkdir -p build/psp/$v && cp plugin/rubi.prx plugin/rubi.elf plugin/rubi.map build/psp/$v/ &&
         rm -rf build/psp/$v/su build/psp/$v/obj && mkdir -p build/psp/$v/su build/psp/$v/obj &&
         cp plugin/*.su plugin/*.ci build/psp/$v/su/ && cp plugin/*.o build/psp/$v/obj/
@@ -72,8 +74,7 @@ else
   fi
   if [ $psp_ok = 1 ]; then
     for v in release selftest; do
-      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su \
-        --entry module_start=RUBI_STACK_MODULE_START --entry rubi_main=RUBI_STACK_RESIDENT \
+      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su --src plugin \
         >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
     done
   fi
@@ -85,10 +86,12 @@ fi
 mods=()
 [ $psp_ok = 1 ] && mods=(--module resident=build/psp/release/rubi.elf --module resident=build/psp/selftest/rubi.elf
                          --objects resident=build/psp/release/obj --objects resident=build/psp/selftest/obj)
-if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ]; then
-  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools; the resident module's 2 builds within budget, their objects allocate only in mem.o"
+maps_ok=1
+for v in release selftest; do grep -q '^ledger: PASS' "$LOGS/ledger-map-$v.log" 2>/dev/null || maps_ok=0; done
+if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ] && [ $maps_ok = 1 ]; then
+  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, item tables named; the resident module's 2 builds within budget; their objects and archive members allocate only in mem.o"
 else
-  lane ledger FAIL "build/gate/ledger.log$([ $psp_ok = 1 ] || echo '; modules not built')"
+  lane ledger FAIL "build/gate/ledger.log$([ $maps_ok = 1 ] || echo ', ledger-map-*.log')$([ $psp_ok = 1 ] || echo '; modules not built')"
 fi
 
 # ---- ppsspp: the headless tests against fakevn (emulator behaviour only)

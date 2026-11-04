@@ -26,8 +26,9 @@
 #define RUBI_TEXT_RING (8u * RUBI_KIB)                /* in the module's bss: the latest raw hooked lines [estimate] */
 #define RUBI_LOG_RING (2u * RUBI_KIB)                 /* in the module's bss: appended at start and while frozen */
 /* rubi.prx's load peak: the larger of its file and its text + data + bss, rounded to 256 B, with both rings in its
- * bss. The skeleton needs 15,872 B [measured: build/psp/release]; 48 KiB is the design's [estimate] for the whole
- * resident module (about 28 KiB of code [estimate], the rings, data). */
+ * bss. The skeleton needs 16,640 B (release) and 16,896 B (self-test) [measured: check_ledger.py on the gate's
+ * builds]; 48 KiB is the design's [estimate] for the whole resident module (about 28 KiB of code [estimate], the
+ * rings and the bss of design §3.3). */
 #define RUBI_BUDGET_K_MODULE (48u * RUBI_KIB)
 #define RUBI_STACK_RESIDENT (8u * RUBI_KIB)           /* RubiMain: file and module calls run on it [cited: review F9] */
 #define RUBI_BUDGET_K_MAIN_STACK RUBI_STACK_RESIDENT

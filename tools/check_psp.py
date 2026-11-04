@@ -5,9 +5,12 @@ the stack frames gcc reports (-fstack-usage) and the worst stack chain from each
   python3 tools/check_psp.py --module resident build/psp/release/rubi.elf --su build/psp/release/su \
       [--entry module_start=RUBI_STACK_MODULE_START --entry rubi_main=RUBI_STACK_RESIDENT]
 
-An entry's limit is a number or a name from include/rubi_ledger_budget.h. A chain that calls into the firmware (a
-function with no frame in any .ci file) gets FIRMWARE_ALLOWANCE bytes added once [estimate until measured on a PSP:
-the firmware's frames run on our stack there]. Recursion and indirect calls fail the check (their depth is unknown).
+An entry's limit is a number or a name from include/rubi_ledger_budget.h. --src DIR adds the entries the code
+declares: module_start (its declared start-thread stack), module_stop (the firmware's 4 KiB default: no
+module_stop_thread_parameter), and the entry and stack of every rubi_thread_create() call in DIR's C files. An entry
+that is in no .ci file fails (it would count as 0 B). A chain that calls into the firmware (a function with no frame in
+any .ci file) gets FIRMWARE_ALLOWANCE bytes added once [estimate until measured on a PSP: the firmware's frames run on
+our stack there]. Recursion and indirect calls not listed in INDIRECT fail the check (their depth is unknown).
 """
 import argparse
 import re
@@ -34,6 +37,9 @@ NEWLIB = {"malloc", "_malloc_r", "free", "_free_r", "printf", "_printf_r", "spri
           "_sbrk_r", "__sinit", "_impure_ptr"}
 FRAME_MAX = {"resident": 1024, "ui": 4096}
 FIRMWARE_ALLOWANCE = 2048  # [estimate], design §14
+MODULE_STOP_STACK = 4096   # the firmware's default for a kernel module's stop thread [cited: uOFW modulemgr.c:1260]
+THREAD_CREATE = re.compile(r"rubi_thread_create\s*\(\s*[A-Z0-9_]+\s*,\s*\"[^\"]*\"\s*,\s*([A-Za-z_]\w*)\s*,\s*"
+                           r"[^,]+,\s*([A-Za-z0-9_]+)\s*\)")
 # The syslib exports the module manager reads (NIDs: the first 4 bytes of SHA-1 of the name, little-endian). A link
 # with --gc-sections drops them.
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
@@ -110,11 +116,46 @@ def worst_chain(fn, graph, stack=()):
     return size[title] + best[0], firmware, [f"{title} {size[title]} B"] + best[2]
 
 
+def entries_from_source(d: Path) -> list:
+    """The thread entries the code declares (see the docstring)."""
+    entries = ["module_start=RUBI_STACK_MODULE_START", f"module_stop={MODULE_STOP_STACK}"]
+    for c in sorted(d.glob("*.c")):
+        for fn, stack in THREAD_CREATE.findall(c.read_text("utf-8", "replace")):
+            entries.append(f"{fn}={stack}")
+    return entries
+
+
+def check_entries(entries, su_dirs, budget) -> tuple:
+    """(errors, report lines) of the deepest stack chain from each FUNCTION=LIMIT entry."""
+    errors, lines = [], []
+    graph = load_callgraph(su_dirs)
+    if not graph[0]:
+        return ["no -fcallgraph-info .ci files found for the stack chains"], lines
+    for spec in entries:
+        fn, _, lim = spec.partition("=")
+        lim_bytes = int(lim) if lim.isdigit() else budget[lim]
+        if fn not in graph[0] and fn not in graph[3]:
+            errors.append(f"{fn}: no such function in the .ci files (an entry must be checked, not counted as 0 B)")
+            continue
+        try:
+            ours, fw, path = worst_chain(fn, graph)
+        except ValueError as e:
+            errors.append(f"{fn}: {e}")
+            continue
+        total = ours + (FIRMWARE_ALLOWANCE if fw else 0)
+        lines.append(f"  chain {fn}: {ours} B of ours{' + %d B for the firmware' % FIRMWARE_ALLOWANCE if fw else ''} = "
+                     f"{total} B of {lim_bytes} B\n    " + "\n    ".join(path))
+        if total > lim_bytes:
+            errors.append(f"{fn}: its deepest chain needs {total} B, more than its {lim_bytes} B stack")
+    return errors, lines
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", nargs=2, action="append", metavar=("NAME", "ELF"), required=True)
     ap.add_argument("--su", action="append", default=[], help="directory with the module's .su and .ci files")
     ap.add_argument("--entry", action="append", default=[], help="FUNCTION=LIMIT (bytes or a budget header name)")
+    ap.add_argument("--src", action="append", default=[], help="a source directory whose thread entries to check")
     ap.add_argument("--nm", default=shutil.which("psp-nm") or "psp-nm")
     args = ap.parse_args()
     budget = parse_budget(ROOT / "include" / "rubi_ledger_budget.h")
@@ -151,23 +192,14 @@ def main() -> int:
                 biggest = max(biggest, (size, where))
     if args.su:
         print(f"  biggest stack frame {biggest[0]} B ({biggest[1]}), limit {limit} B")
-    if args.entry:
-        graph = load_callgraph(args.su)
-        if not graph[0]:
-            errors.append("no -fcallgraph-info .ci files found for the stack chains")
-        for spec in args.entry:
-            fn, _, lim = spec.partition("=")
-            lim_bytes = int(lim) if lim.isdigit() else budget[lim]
-            try:
-                ours, fw, path = worst_chain(fn, graph)
-            except ValueError as e:
-                errors.append(f"{fn}: {e}")
-                continue
-            total = ours + (FIRMWARE_ALLOWANCE if fw else 0)
-            print(f"  chain {fn}: {ours} B of ours{' + %d B for the firmware' % FIRMWARE_ALLOWANCE if fw else ''} = "
-                  f"{total} B of {lim_bytes} B\n    " + "\n    ".join(path))
-            if total > lim_bytes:
-                errors.append(f"{fn}: its deepest chain needs {total} B, more than its {lim_bytes} B stack")
+    entries = list(args.entry)
+    for d in args.src:
+        entries += entries_from_source(Path(d))
+    if entries:
+        chain_errors, lines = check_entries(list(dict.fromkeys(entries)), args.su, budget)
+        errors += chain_errors
+        for line in lines:
+            print(line)
     for e in errors:
         print(f"ERROR {e}")
     print("psp checks: " + ("FAIL" if errors else "PASS"))
