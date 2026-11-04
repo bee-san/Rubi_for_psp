@@ -1,22 +1,26 @@
-# 0002: Stop the game at its next display call; draw on the shown buffer
+# 0002: Stop the game at its next display call; draw on the shown buffer through the uncached mirror
 
-**Context.** The overlay must not race the game: the game must not draw over it, advance text or read the
-buttons meant for it, and the game's state must be intact when it resumes. Suspending game threads
-(`sceKernelSuspendThread`) can stop one inside a kernel call or a Memory Stick read while it holds a lock,
-and stops the audio thread too.
+**Context.** The overlay must not race the game: the game must not draw over it, advance its text or read the buttons
+meant for it, and the game's state must be intact when it resumes. Suspending game threads
+(`sceKernelSuspendThread`) can stop one inside a kernel call or a Memory Stick read while it holds a lock, and stops
+the audio thread too.
 
-**Decision.** When the hotkey is seen, the next game call to `sceDisplaySetFrameBuf`,
-`sceDisplayWaitVblankStart(CB)` or `sceDisplayWaitVblank(CB)` runs the original and then waits on the
-overlay's event flag until the overlay closes, in 100 ms slices that check the UI thread's heartbeat (2 s
-without one releases the game). After one vblank and `sceGeDrawSync`, the UI module copies the shown
-buffer to a backup, draws on the shown buffer with the CPU, and copies the backup back at close. If no game
-thread reaches a display call within 500 ms, the overlay does not open.
+**Decision.**
+- After the UI module is loaded (ADR-0001), the next `sceDisplaySetFrameBuf`, `sceDisplayWaitVblank(Start)(CB)` or
+  `…Multi(CB)` call from a game thread in thread context (never from an interrupt handler) runs the original and then
+  waits on the overlay's event flag, with a non-CB wait. From then on every display call from any thread blocks before
+  it calls the original.
+- The GE is polled with `sceGeDrawSync(1)` for up to 100 ms; a busy GE aborts the open. No display call within 500 ms
+  cancels it.
+- The UI module validates the shown buffer, copies it to a backup and draws on it with the CPU through the uncached
+  mirror (`| 0x40000000`), and copies the backup back at close.
+- A watchdog releases the game when the UI thread stops or misses its heartbeat (2 s, or longer for a step it
+  announced); after a release the UI never touches the frame again.
 
-**Consequences.** The game stops between frames, outside its own I/O and GE lists; audio threads keep
-running. The backup costs up to 522,240 B of the `extra` pool. A game that draws its next frame from
-another thread without a display call would draw over the overlay; none is known, and the 500 ms rule
-covers games that never call these functions.
+**Consequences.** The game stops between frames, outside its own I/O and GE lists; its other threads keep running. The
+backup costs 522,240 B. HOME and suspend must close the overlay first, because the frozen thread's callbacks do not run
+during the wait (design §6.6).
 
-**Alternatives.** Thread suspension (above). Our own framebuffer in RAM via `sceDisplaySetFrameBuf` (whether
-the PSP's display can scan out main RAM for every format is unverified). GE drawing (contends with the
-game's display lists).
+**Alternatives.** Thread suspension (above). Our own framebuffer in the `extra` pool shown with the kernel's
+`sceDisplaySetFrameBuf` (same memory, never writes game memory, one pixel format): kept as a later option once a
+hardware run shows the display can scan out of P9 (design §17 item 9). GE drawing (contends with the game's lists).
