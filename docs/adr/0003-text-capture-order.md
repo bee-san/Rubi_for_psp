@@ -12,9 +12,10 @@ and unverified on hardware.
 - **Code hooks** (two-word MIPS patch, trampolines and mailbox in one 4 KiB page of P2) for Luna's tiers A1 and A2 are
   built and host-tested in phase 1, and off by default (`code_hooks = off`) until a hardware run confirms the patch
   path.
-- OCR of the dialogue region for every other game and on request. A reopen on an unchanged region reuses the last
-  text instead of running OCR again. An unverified hook is checked against OCR once per session; on disagreement OCR's
-  text is shown and the hook's stays one △ press away.
+- OCR of the dialogue region for every other game and on request. A trusted stream's newest line is shown at every
+  open without OCR, as in Rubi for Vita; OCR reuses each line whose pixels are unchanged since the last open. An
+  unverified hook is checked against OCR once per session; on disagreement OCR's text is shown and the hook's stays one
+  △ press away.
 
 **Consequences.** The first build reads four titles exactly without touching game code. Code hooks, when turned on,
 patch game code and take one page of the game's memory, with the MIPS checks and the boot guard as safety.

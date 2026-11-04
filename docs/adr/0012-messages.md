@@ -7,7 +7,7 @@ not redrawn.
 
 **Decision.**
 - `rubi.prx` never draws; it logs.
-- `rubi_ui.prx` draws every message, with `rubi.rfnt` or, when that is missing, its built-in 6 × 8 ASCII font.
+- `rubi_ui.prx` draws every message, with the font files or, when they are missing, its built-in 6 × 8 ASCII font.
 - When the full and no-OCR tiers do not fit, a **message-only** open (the UI module, its stacks and a 32 KiB band
   buffer, 397,312 B) draws one opaque line over the frozen frame for 2 s, with the band's rows saved and restored.
 - A failure that leaves nothing to draw with is noted in `boot.txt` and said once at the next open that works.

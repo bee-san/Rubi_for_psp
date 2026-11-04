@@ -13,7 +13,7 @@ the audio thread too.
 - The UI waits one vblank (a buffer set with NEXTFRAME is then the shown one), then polls the GE with
   `sceGeDrawSync(1)` for up to 100 ms; a busy GE aborts the open. No display call within 500 ms cancels it.
 - The UI module validates the shown buffer, copies it to a backup and draws on it with the CPU through the uncached
-  mirror (`| 0x40000000`), and copies the backup back at close.
+  mirror (`(address & 0x1FFFFFFF) | 0x40000000`), and copies the backup back at close.
 - A watchdog in RubiMain, raised above the UI thread (0x2F against 0x30) from the arm to the release, releases the
   game when the UI thread stops or misses its heartbeat (2 s, or longer for a step it announced), first dropping the UI
   thread to 0x77 so a looping UI cannot starve the game; after a release the UI never touches the frame again.
