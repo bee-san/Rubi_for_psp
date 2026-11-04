@@ -1,0 +1,20 @@
+/build/
+/.cache/
+*.o
+*.elf
+*.prx
+*.PBP
+PARAM.SFO
+*.su
+*.map
+__pycache__/
+*.pyc
+# never committed: release assets and private data (AGENTS.md)
+*.vocr
+*.vjdict
+*.rfnt
+*.iso
+*.cso
+*.png
+*.jpg
+!docs/img/*.png
