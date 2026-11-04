@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
-"""The PSP build's gates (docs/design.md §14): what a built module imports, that no newlib is linked in, and the
-stack frames gcc reports (-fstack-usage).
+"""The PSP build's gates (docs/design.md §14): what a built module imports and exports, that no newlib is linked in,
+the stack frames gcc reports (-fstack-usage) and the worst stack chain from each thread entry (-fcallgraph-info=su).
 
-  python3 tools/check_psp.py --module resident build/psp/release/rubi.elf --su plugin [--nm psp-nm]
+  python3 tools/check_psp.py --module resident build/psp/release/rubi.elf --su build/psp/release/su \
+      [--entry module_start=RUBI_STACK_MODULE_START --entry rubi_main=RUBI_STACK_RESIDENT]
+
+An entry's limit is a number or a name from include/rubi_ledger_budget.h. A chain that calls into the firmware (a
+function with no frame in any .ci file) gets FIRMWARE_ALLOWANCE bytes added once [estimate until measured on a PSP:
+the firmware's frames run on our stack there]. Recursion and indirect calls fail the check (their depth is unknown).
 """
 import argparse
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-# The libraries each module may import. Kernel modules use kernel exports only: a *ForUser library or a user
-# library would be the game's API, and some of them take the game's memory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_ledger import ROOT, parse_budget  # noqa: E402
+
+# The libraries each module may import. Kernel modules use kernel exports only: a *ForUser library or a user library
+# would be the game's API, and some of them take the game's memory.
 ALLOWED = {
     "resident": {
         "IoFileMgrForKernel", "SysMemForKernel", "SysclibForKernel", "ThreadManForKernel", "ModuleMgrForKernel",
@@ -24,10 +33,22 @@ ALLOWED["ui"] = ALLOWED["resident"]
 NEWLIB = {"malloc", "_malloc_r", "free", "_free_r", "printf", "_printf_r", "sprintf", "fopen", "_sbrk", "sbrk",
           "_sbrk_r", "__sinit", "_impure_ptr"}
 FRAME_MAX = {"resident": 1024, "ui": 4096}
-# The syslib exports the module manager reads (NIDs: the first 4 bytes of SHA-1 of the name, little-endian):
-# module_start, module_stop, module_info, module_start_thread_parameter. A link with --gc-sections drops them.
+FIRMWARE_ALLOWANCE = 2048  # [estimate], design §14
+# The syslib exports the module manager reads (NIDs: the first 4 bytes of SHA-1 of the name, little-endian). A link
+# with --gc-sections drops them.
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
                "module_start_thread_parameter": 0x0F7C276C}
+
+# Indirect calls, by caller: the functions each may call through a pointer. An indirect call not listed fails the
+# chain check (its depth would be unknown); add its targets here when you add one.
+INDIRECT = {
+    "rubi_probe": ["query", "total_free", "max_free", "line"],
+    "rubi_probe_is_ppsspp": ["query"],
+}
+
+NODE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"]*)"')
+EDGE = re.compile(r'edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"')
+SIZE = re.compile(r"\\n(\d+) bytes \((static|dynamic[^)]*)\)")
 
 
 def symbols(nm: str, elf: Path) -> dict:
@@ -40,12 +61,63 @@ def symbols(nm: str, elf: Path) -> dict:
     return syms
 
 
+def load_callgraph(dirs):
+    size, edges, dynamic = {}, {}, set()
+    for d in dirs:
+        for ci in sorted(Path(d).rglob("*.ci")):
+            for line in ci.read_text().splitlines():
+                m = NODE.search(line)
+                if m:
+                    s = SIZE.search(m.group(2))
+                    if s:
+                        size[m.group(1)] = int(s.group(1))
+                        if s.group(2) != "static":
+                            dynamic.add(m.group(1))
+                m = EDGE.search(line)
+                if m:
+                    edges.setdefault(m.group(1), set()).add(m.group(2))
+    by_name = {}
+    for title in size:  # a static function is titled "file.c:name", and calls to it name the same title
+        by_name.setdefault(title.split(":")[-1], title)
+    return size, edges, dynamic, by_name
+
+
+def worst_chain(fn, graph, stack=()):
+    """(bytes of our frames, calls the firmware, path) of the deepest chain from fn."""
+    size, edges, _, by_name = graph
+    title = fn if fn in size else by_name.get(fn, fn)
+    if title == "__indirect_call":
+        caller = stack[-1].split(":")[-1] if stack else ""
+        if caller not in INDIRECT:
+            raise ValueError("an indirect call not in check_psp.py's INDIRECT: " + " -> ".join(stack))
+        best = (0, False, [])
+        for target in INDIRECT[caller]:
+            d, fw, p = worst_chain(target, graph, stack)
+            if d >= best[0]:
+                best = (d, best[1] or fw, p)
+        return best
+    if title in stack:
+        raise ValueError("recursion: " + " -> ".join(stack + (title,)))
+    if title not in size:
+        return 0, True, [f"{fn} (firmware or external)"]
+    best = (0, False, [])
+    firmware = False
+    for callee in sorted(edges.get(title, ())):
+        d, fw, p = worst_chain(callee, graph, stack + (title,))
+        firmware = firmware or fw
+        if d > best[0]:
+            best = (d, fw, p)
+    return size[title] + best[0], firmware, [f"{title} {size[title]} B"] + best[2]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", nargs=2, action="append", metavar=("NAME", "ELF"), required=True)
-    ap.add_argument("--su", action="append", default=[], help="directory with the module's .su files")
+    ap.add_argument("--su", action="append", default=[], help="directory with the module's .su and .ci files")
+    ap.add_argument("--entry", action="append", default=[], help="FUNCTION=LIMIT (bytes or a budget header name)")
     ap.add_argument("--nm", default=shutil.which("psp-nm") or "psp-nm")
     args = ap.parse_args()
+    budget = parse_budget(ROOT / "include" / "rubi_ledger_budget.h")
     errors = []
     for name, elf in args.module:
         syms = symbols(args.nm, Path(elf))
@@ -62,23 +134,40 @@ def main() -> int:
         for s in sorted(NEWLIB & set(syms)):
             if syms[s] in ("T", "t", "D", "d", "B", "b"):
                 errors.append(f"{name}: defines {s}: newlib is linked in (kernel modules use the kernel's libc)")
-        limit = FRAME_MAX[name]
-        biggest = (0, "")
-        for d in args.su:
-            for su in sorted(Path(d).rglob("*.su")):
-                for line in su.read_text().splitlines():
-                    parts = line.rsplit(None, 2)
-                    if len(parts) != 3:
-                        continue
-                    where, size, kind = parts
-                    size = int(size)
-                    if "dynamic" in kind:
-                        errors.append(f"{name}: {where}: a dynamic stack frame ({kind})")
-                    if size > limit:
-                        errors.append(f"{name}: {where}: a {size} B stack frame, over {limit} B")
-                    biggest = max(biggest, (size, where))
-        if args.su:
-            print(f"  {name}: biggest stack frame {biggest[0]} B ({biggest[1]}), limit {limit} B")
+    limit = FRAME_MAX[args.module[0][0]]
+    biggest = (0, "")
+    for d in args.su:
+        for su in sorted(Path(d).rglob("*.su")):
+            for line in su.read_text().splitlines():
+                parts = line.rsplit(None, 2)
+                if len(parts) != 3:
+                    continue
+                where, size, kind = parts
+                size = int(size)
+                if "dynamic" in kind:
+                    errors.append(f"{where}: a dynamic stack frame ({kind})")
+                if size > limit:
+                    errors.append(f"{where}: a {size} B stack frame, over {limit} B")
+                biggest = max(biggest, (size, where))
+    if args.su:
+        print(f"  biggest stack frame {biggest[0]} B ({biggest[1]}), limit {limit} B")
+    if args.entry:
+        graph = load_callgraph(args.su)
+        if not graph[0]:
+            errors.append("no -fcallgraph-info .ci files found for the stack chains")
+        for spec in args.entry:
+            fn, _, lim = spec.partition("=")
+            lim_bytes = int(lim) if lim.isdigit() else budget[lim]
+            try:
+                ours, fw, path = worst_chain(fn, graph)
+            except ValueError as e:
+                errors.append(f"{fn}: {e}")
+                continue
+            total = ours + (FIRMWARE_ALLOWANCE if fw else 0)
+            print(f"  chain {fn}: {ours} B of ours{' + %d B for the firmware' % FIRMWARE_ALLOWANCE if fw else ''} = "
+                  f"{total} B of {lim_bytes} B\n    " + "\n    ".join(path))
+            if total > lim_bytes:
+                errors.append(f"{fn}: its deepest chain needs {total} B, more than its {lim_bytes} B stack")
     for e in errors:
         print(f"ERROR {e}")
     print("psp checks: " + ("FAIL" if errors else "PASS"))

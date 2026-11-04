@@ -5,8 +5,9 @@
 #include <string.h>
 #include "rubi.h"
 #include "../include/rubi_fmt.h"
+#include "../include/rubi_ledger_budget.h"
 
-#define RING 2048
+#define RING ((int)RUBI_LOG_RING) /* in the module's bss, inside the module's budget row */
 #define LINE 192
 #define LOG_KEEP (64 * 1024)
 

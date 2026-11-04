@@ -1,8 +1,9 @@
 /* The memory ledger: current and peak bytes per named item and per pool, each item's budget and each pool's limit
  * from include/rubi_ledger_budget.h. A take that would put an item over its budget or its pool over its limit is
  * refused and not counted, so a wrong size or a sequencing bug fails the allocation (and the caller degrades)
- * instead of overrunning the pool. Plain C, no libc. Called only from our own threads (never from a hook on a game
- * thread). docs/design.md §3.5. */
+ * instead of overrunning the pool. Plain C, no libc, and not thread-safe by itself: the wrappers (plugin/mem.c,
+ * ui/mem.c) suspend interrupts around every call, so RubiMain and RubiUi can share one ledger. Never called from a
+ * hook on a game thread. docs/design.md §3.5. */
 #ifndef RUBI_LEDGER_H
 #define RUBI_LEDGER_H
 #include <stdint.h>

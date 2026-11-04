@@ -6,6 +6,7 @@
 #include <string.h>
 #include "rubi.h"
 #include "../include/rubi_ledger_budget.h"
+#include "../include/rubi_start.h"
 
 PSP_MODULE_INFO("rubi", PSP_MODULE_KERNEL, 0, 1);
 
@@ -15,6 +16,7 @@ PSP_MODULE_INFO("rubi", PSP_MODULE_KERNEL, 0, 1);
 const unsigned int module_start_thread_parameter[4] __attribute__((used)) = {3, 0x20, RUBI_STACK_MODULE_START, 0};
 
 RubiState g_rubi;
+static SceUID main_thread = -1;
 
 #define RUBI_MAIN_PRIO 0x77 /* the lowest user priority (design §4) */
 
@@ -47,7 +49,7 @@ static int held_l(void)
 
 static int inert(const char *why)
 {
-    rubi_log("%s: Rubi stays off for this game session", why);
+    rubi_log("%s", why);
     rubi_boot_inert();
     rubi_log_flush();
     return 1; /* SCE_KERNEL_NO_RESIDENT: unloaded at once [cited: uOFW include/common/module.h:130] */
@@ -58,9 +60,16 @@ static int rubi_main(SceSize args, void *argp)
     (void)args;
     (void)argp;
 #ifdef RUBI_SELFTEST
-    /* Self-test builds only (never released): the probe again while the game runs, for the PPSSPP tests. */
+    /* Self-test builds only (never released): the probe again while the game runs, and the stack RubiMain has left
+     * after its file writes (PPSSPP shows only our share: its firmware calls do not run on the guest stack). */
     sceKernelDelayThread(10u * 1000u * 1000u);
     rubi_probe_log("10s");
+    rubi_log_flush();
+    {
+        int free_bytes = sceKernelGetThreadStackFreeSize(0); /* an error code under PPSSPP, which lacks the call */
+        rubi_log("RubiMain stack free: %d of %u B%s", free_bytes, (unsigned)RUBI_STACK_RESIDENT,
+                 free_bytes < 0 ? " (not available here)" : "");
+    }
     rubi_log_flush();
 #endif
     for (;;)
@@ -71,6 +80,7 @@ static int rubi_main(SceSize args, void *argp)
 int module_start(SceSize args, void *argp)
 {
     SceUID th;
+    int decision;
     find_dir(args, argp);
     /* The boot guard runs first: before any hook, thread or allocation (AGENTS.md, memory rule 7). */
     g_rubi.safe = rubi_boot_init();
@@ -79,21 +89,19 @@ int module_start(SceSize args, void *argp)
     rubi_discid_read(g_rubi.disc_id);
     rubi_log("Rubi for PSP %s (%s) started: game %s, platform %s, data %s", RUBI_VERSION, RUBI_BUILD,
              g_rubi.disc_id[0] ? g_rubi.disc_id : "none", g_rubi.ppsspp ? "PPSSPP" : "PSP", g_rubi.dir);
-    if (g_rubi.safe) {
-        rubi_log("safe start: the last start did not complete; nothing is installed this time (boot.txt)");
-        return inert("safe start");
-    }
-    if (!g_rubi.disc_id[0])
-        return inert("no disc ID (homebrew or the CFW's menu)");
-    if (held_l())
-        return inert("L held at start");
+    decision = rubi_start_decide(g_rubi.safe, g_rubi.disc_id[0] != 0, !g_rubi.safe && g_rubi.disc_id[0] && held_l());
+    if (decision != RUBI_START_RUN)
+        return inert(rubi_start_reason(decision, rubi_boot_sticky()));
     rubi_mem_init();
     rubi_probe_log("start");
     th = rubi_thread_create(RUBI_ITEM_RESIDENT_STACK, "RubiMain", rubi_main, RUBI_MAIN_PRIO, RUBI_STACK_RESIDENT);
-    if (th < 0)
+    if (th < 0) {
+        /* Without its thread the module cannot work: unload complete, so a memory shortage costs no safe start. */
         rubi_log("RubiMain not created: 0x%08x", (unsigned)th);
-    else
-        sceKernelStartThread(th, 0, NULL);
+        return inert("no thread: Rubi stays off for this game session");
+    }
+    main_thread = th;
+    sceKernelStartThread(th, 0, NULL);
     rubi_log("ledger: kernel %u B (module %u, stack %u), game %u B",
              (unsigned)rubi_ledger_pool_current(&g_rubi.ledger, RUBI_POOL_KERNEL),
              (unsigned)rubi_ledger_current(&g_rubi.ledger, RUBI_ITEM_RESIDENT_MODULE),
@@ -110,5 +118,10 @@ int module_stop(SceSize args, void *argp)
 {
     (void)args;
     (void)argp;
+    /* On a PSP, leaving a game reboots the kernel and this does not run (ADR-0011); a CFW that unloads plugins
+     * still finds no thread of ours left running in unloaded code. */
+    if (main_thread >= 0)
+        rubi_thread_delete(RUBI_ITEM_RESIDENT_STACK, main_thread, RUBI_STACK_RESIDENT);
+    main_thread = -1;
     return 0;
 }

@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "check.h"
 #include "rubi_discid.h"
@@ -44,10 +45,16 @@ int main(void)
     CHECK(!rubi_discid_from_sfo(sfo, n, id) && id[0] == 0);
     n = make_sfo(sfo, "DISC_ID", "UL");
     CHECK(!rubi_discid_from_sfo(sfo, n, id));
-    /* truncated files and bad offsets never read out of bounds (ASan checks it) */
+    /* truncated files never read out of bounds: each cut is a heap copy of exactly that many bytes, so ASan sees a
+     * read past it (a stack array would hide it: audit-rubi-psp-skeleton F7) */
     n = make_sfo(sfo, "DISC_ID", "ULJM06022");
-    for (int cut = 0; cut < n; cut++)
-        rubi_discid_from_sfo(sfo, cut, id);
+    for (int cut = 0; cut <= n; cut++) {
+        uint8_t *h = malloc(cut ? (size_t)cut : 1);
+        memcpy(h, sfo, (size_t)cut);
+        int ok = rubi_discid_from_sfo(h, cut, id);
+        CHECK(cut == n ? ok == 1 : (ok == 0 || cut >= n - 7)); /* only a cut inside the value's padding can pass */
+        free(h);
+    }
     sfo[8] = 0xFF; sfo[9] = 0xFF;
     CHECK(!rubi_discid_from_sfo(sfo, n, id));
     sfo[0] = 1;

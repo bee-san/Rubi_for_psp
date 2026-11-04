@@ -21,10 +21,12 @@ RUBI_ROOT=$ROOT source tools/env.sh 2> "$LOGS/env.log"
 # ---- submodules: pinned, never edited here
 sub_ok=1
 for s in third_party/Rubi_for_vita third_party/vita-vn-ocr; do
-  if [ ! -f "$s/.git" ] && [ ! -d "$s/.git" ]; then sub_ok=0; echo "$s: not checked out" >> "$LOGS/submodules.log"; fi
+  if [ ! -f "$s/.git" ] && [ ! -d "$s/.git" ]; then sub_ok=0; echo "$s: not checked out" >> "$LOGS/submodules.log"; continue; fi
   if [ -n "$(git -C "$s" status --porcelain 2>/dev/null)" ]; then sub_ok=0; git -C "$s" status --porcelain >> "$LOGS/submodules.log"; fi
+  pin=$(git rev-parse "HEAD:$s" 2>/dev/null); at=$(git -C "$s" rev-parse HEAD 2>/dev/null)
+  if [ -z "$pin" ] || [ "$pin" != "$at" ]; then sub_ok=0; echo "$s: at ${at:-?}, pinned ${pin:-?}" >> "$LOGS/submodules.log"; fi
 done
-[ $sub_ok = 1 ] && lane submodules PASS "clean" || lane submodules FAIL "modified or missing: build/gate/submodules.log"
+[ $sub_ok = 1 ] && lane submodules PASS "at their pins, clean" || lane submodules FAIL "off their pins, modified or missing: build/gate/submodules.log"
 
 # ---- host: ctest with gcc and clang, ASan/UBSan
 host_detail=() ; host_ok=1
@@ -37,7 +39,10 @@ else
     rm -rf "$b"
     if "$CMAKE" -S . -B "$b" -G Ninja -DCMAKE_C_COMPILER=$cc -DRUBI_SANITIZE=ON > "$LOGS/host-$cc.log" 2>&1 &&
        "$CMAKE" --build "$b" -j "$JOBS" >> "$LOGS/host-$cc.log" 2>&1 &&
-       "$CTEST" --test-dir "$b" -j "$JOBS" --output-on-failure >> "$LOGS/host-$cc.log" 2>&1; then
+       "$CTEST" --test-dir "$b" -j "$JOBS" --no-tests=error --output-on-failure >> "$LOGS/host-$cc.log" 2>&1; then
+      n=$(grep -oE '[0-9]+ tests failed out of [0-9]+' "$LOGS/host-$cc.log" | tail -n1 | awk '{print $6}')
+      want=$(( $(ls host/tests/test_*.c | wc -l) + $(ls tools/tests/test_*.py | wc -l) ))
+      if [ "${n:-0}" -lt "$want" ]; then host_ok=0; host_detail+=("$cc ran ${n:-0} of $want tests"); continue; fi
       host_detail+=("$cc $(grep -oE '[0-9]+ tests failed out of [0-9]+' "$LOGS/host-$cc.log" | tail -n1 | awk '{print $6-$1"/"$6}')")
     else
       host_ok=0; host_detail+=("$cc failed: build/gate/host-$cc.log")
@@ -55,7 +60,8 @@ else
     st=0; [ $v = selftest ] && st=1
     if make -C plugin clean > /dev/null 2>&1 && make -C plugin -j "$JOBS" RUBI_SELFTEST=$st > "$LOGS/psp-$v.log" 2>&1; then
       mkdir -p build/psp/$v && cp plugin/rubi.prx plugin/rubi.elf plugin/rubi.map build/psp/$v/ &&
-        rm -rf build/psp/$v/su && mkdir -p build/psp/$v/su && cp plugin/*.su build/psp/$v/su/
+        rm -rf build/psp/$v/su build/psp/$v/obj && mkdir -p build/psp/$v/su build/psp/$v/obj &&
+        cp plugin/*.su plugin/*.ci build/psp/$v/su/ && cp plugin/*.o build/psp/$v/obj/
     else
       psp_ok=0; psp_why="build $v failed: build/gate/psp-$v.log"
     fi
@@ -65,31 +71,38 @@ else
     make -C fakevn -j "$JOBS" > "$LOGS/fakevn.log" 2>&1 || { psp_ok=0; psp_why="fakevn failed: build/gate/fakevn.log"; }
   fi
   if [ $psp_ok = 1 ]; then
-    python3 tools/check_psp.py --module resident build/psp/release/rubi.elf --su build/psp/release/su \
-      --module resident build/psp/selftest/rubi.elf --su build/psp/selftest/su > "$LOGS/psp-checks.log" 2>&1 ||
-      { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
+    for v in release selftest; do
+      python3 tools/check_psp.py --module resident build/psp/$v/rubi.elf --su build/psp/$v/su \
+        --entry module_start=RUBI_STACK_MODULE_START --entry rubi_main=RUBI_STACK_RESIDENT \
+        >> "$LOGS/psp-checks.log" 2>&1 || { psp_ok=0; psp_why="gates failed: build/gate/psp-checks.log"; }
+    done
   fi
-  [ $psp_ok = 1 ] && psp_why="release $(stat -c %s build/psp/release/rubi.prx) B, selftest $(stat -c %s build/psp/selftest/rubi.prx) B; imports, newlib, stack ok"
+  [ $psp_ok = 1 ] && psp_why="release $(stat -c %s build/psp/release/rubi.prx) B, selftest $(stat -c %s build/psp/selftest/rubi.prx) B; imports, exports, newlib, frames, chains ok"
 fi
 [ $psp_ok = 1 ] && lane psp PASS "$psp_why" || lane psp FAIL "$psp_why"
 
 # ---- ledger: the budget table, the allocation sites, the built modules' sizes
 mods=()
-[ $psp_ok = 1 ] && mods=(--module resident=build/psp/release/rubi.elf --module resident=build/psp/selftest/rubi.elf)
+[ $psp_ok = 1 ] && mods=(--module resident=build/psp/release/rubi.elf --module resident=build/psp/selftest/rubi.elf
+                         --objects resident=build/psp/release/obj --objects resident=build/psp/selftest/obj)
 if python3 tools/check_ledger.py "${mods[@]}" > "$LOGS/ledger.log" 2>&1 && [ $psp_ok = 1 ]; then
-  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools, $(( ${#mods[@]} / 2 )) modules within budget"
+  lane ledger PASS "$(grep -cE '^  (kernel|game|extra) ' "$LOGS/ledger.log") pools; the resident module's 2 builds within budget, their objects allocate only in mem.o"
 else
   lane ledger FAIL "build/gate/ledger.log$([ $psp_ok = 1 ] || echo '; modules not built')"
 fi
 
 # ---- ppsspp: the headless tests against fakevn (emulator behaviour only)
 if [ $psp_ok = 1 ] && [ -n "$PPSSPP" ]; then
-  if timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --prx build/psp/selftest/rubi.prx --disc fakevn/disc \
-       > "$LOGS/ppsspp.log" 2>&1; then
-    lane ppsspp PASS "$(tail -n1 "$LOGS/ppsspp.log" | sed 's/^ppsspp: //')"
-  else
-    lane ppsspp FAIL "$(grep -c '^FAIL' "$LOGS/ppsspp.log") failed: build/gate/ppsspp.log"
-  fi
+  pp_ok=1; pp_detail=()
+  for v in selftest release; do
+    if timeout 900 python3 tests/ppsspp/run.py --ppsspp "$PPSSPP" --prx build/psp/$v/rubi.prx --disc fakevn/disc \
+         --build $v > "$LOGS/ppsspp-$v.log" 2>&1; then
+      pp_detail+=("$(tail -n1 "$LOGS/ppsspp-$v.log" | sed 's/^ppsspp //')")
+    else
+      pp_ok=0; pp_detail+=("$v: $(grep -c '^FAIL' "$LOGS/ppsspp-$v.log") failed, build/gate/ppsspp-$v.log")
+    fi
+  done
+  [ $pp_ok = 1 ] && lane ppsspp PASS "${pp_detail[*]}" || lane ppsspp FAIL "${pp_detail[*]}"
 else
   lane ppsspp FAIL "$([ -n "$PPSSPP" ] && echo 'PSP build failed' || echo 'no PPSSPPHeadless: build/gate/env.log')"
 fi

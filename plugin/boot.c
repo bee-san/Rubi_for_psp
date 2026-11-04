@@ -39,6 +39,8 @@ void rubi_boot_mark(int stage)
         write_record();
 }
 
+int rubi_boot_sticky(void) { return rec.mode == VJO_BOOT_SAFE && rec.failures >= VJO_BOOT_STICKY_FAILURES; }
+
 void rubi_boot_inert(void)
 {
     rec.inert = 1;

@@ -2,12 +2,18 @@
 """The memory ledger's check (docs/design.md §3.5, AGENTS.md memory rule 5).
 
 Fails when:
-  - a source file outside the wrappers calls an allocator, creates a thread or loads a module;
-  - a pool's worst case (RUBI_WORST_<POOL>) exceeds its limit (RUBI_LIMIT_<POOL>);
-  - a built module needs more memory than its declared size (page-rounded `_end`, from psp-nm).
+  - a pool's worst case, derived from the budget header's naming rule (RUBI_BUDGET_K_*, _G_*, _XB_*, _XO_*, _XR_*),
+    differs from the header's RUBI_WORST_<POOL> or exceeds RUBI_LIMIT_<POOL>;
+  - a RUBI_CHECK_* value is negative;
+  - a source file compiled into a module calls an allocator, a pool creator, a thread creator or a module loader
+    outside the wrappers (a text scan, for line numbers);
+  - an object linked into a module references such a function and is not a wrapper (--objects: what the linker sees,
+    so split lines, macros, other directories and the submodules' code are all covered);
+  - a built module's load peak (the larger of its PRX file and its text + data + bss, rounded to 256 B) exceeds its
+    declared size.
 Prints the table either way.
 
-  python3 tools/check_ledger.py [--module resident=build/psp/release/rubi.elf ...] [--nm psp-nm]
+  python3 tools/check_ledger.py [--module resident=build/psp/release/rubi.elf ...] [--objects resident=plugin ...]
 """
 import argparse
 import re
@@ -17,17 +23,18 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ["plugin", "ui", "core"]
+SOURCES = ["plugin", "ui", "core", "compat"]  # every directory of ours compiled into a module
 WRAPPERS = {"plugin/mem.c", "ui/mem.c"}
-CALLS = [
-    "sceKernelAllocPartitionMemory", "sceKernelCreateThread", "sceKernelLoadModule", "sceKernelLoadModuleBuffer",
-    "sceKernelLoadModuleWithApitype2", "sceKernelCreateFpl", "sceKernelCreateVpl", "sceKernelCreateHeap",
-    "sceKernelAllocHeapMemory", "malloc", "calloc", "realloc", "memalign", "kuKernelLoadModule",
-]
-CALL_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(map(re.escape, CALLS)) + r")\s*\(")
-POOLS = ["KERNEL", "GAME", "EXTRA"]
+WRAPPER_OBJECTS = {"mem.o"}
+# Functions that take memory from a partition, create a pool or a thread, or load a module (pspsdk's names).
+ALLOC_NAME = (r"sceKernel(Alloc\w*|Allocate\w*|Create(Thread|Fpl|Vpl|Heap|MsgPipe|Mbx)\w*|LoadModule\w*|"
+              r"ExtendThreadStack|ExtendKernelStack)|kuKernelLoadModule\w*|sctrl\w*LoadModule\w*|"
+              r"_?malloc(_r)?|calloc|realloc|memalign|_sbrk(_r)?")
+CALL_RE = re.compile(r"(?<![A-Za-z0-9_])(" + ALLOC_NAME + r")\b")
+SYMBOL_RE = re.compile(r"^(" + ALLOC_NAME + r")$")
+POOLS = {"KERNEL": ["K"], "GAME": ["G"], "EXTRA": None}
 MODULES = {"resident": "RUBI_MODULE_RESIDENT_DECLARED", "ui": "RUBI_MODULE_UI_DECLARED"}
-PAGE = 4096
+ROUND = 256
 
 
 def strip_comments(text: str) -> str:
@@ -71,6 +78,13 @@ def parse_budget(path: Path) -> dict:
     return values
 
 
+def derived_worst(v: dict) -> dict:
+    """Each pool's worst case from the naming rule (see the header's comment)."""
+    def total(prefix):
+        return sum(val for k, val in v.items() if k.startswith("RUBI_BUDGET_" + prefix + "_"))
+    return {"KERNEL": total("K"), "GAME": total("G"), "EXTRA": total("XB") + max(total("XO"), total("XR"))}
+
+
 def scan_sources(root: Path) -> list:
     sites = []
     for d in SOURCES:
@@ -83,7 +97,15 @@ def scan_sources(root: Path) -> list:
     return sites
 
 
-ROUND = 256
+def scan_objects(nm: str, directory: Path) -> list:
+    """(object, [allocator symbols it references]) for every object a module links, wrappers excluded."""
+    hits = []
+    for o in sorted(directory.glob("*.o")):
+        out = subprocess.run([nm, "-u", str(o)], check=True, capture_output=True, text=True).stdout.split()
+        found = sorted({s for s in out if SYMBOL_RE.match(s)})
+        if found and o.name not in WRAPPER_OBJECTS:
+            hits.append((o, found))
+    return hits
 
 
 def module_bytes(nm: str, elf: Path) -> int:
@@ -107,30 +129,43 @@ def module_bytes(nm: str, elf: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--module", action="append", default=[], help="NAME=ELF, NAME in " + ", ".join(MODULES))
+    ap.add_argument("--objects", action="append", default=[], help="NAME=DIR: the objects linked into module NAME")
     ap.add_argument("--nm", default=shutil.which("psp-nm") or "psp-nm")
     ap.add_argument("--root", type=Path, default=ROOT, help="the source tree (tests use a fixture)")
     args = ap.parse_args()
     v = parse_budget(args.root / "include" / "rubi_ledger_budget.h")
     errors = []
 
+    derived = derived_worst(v)
     print("  pool        worst case        limit     headroom")
     for pool in POOLS:
-        worst, limit = v[f"RUBI_WORST_{pool}"], v[f"RUBI_LIMIT_{pool}"]
+        worst, limit = derived[pool], v[f"RUBI_LIMIT_{pool}"]
         print(f"  {pool.lower():8} {worst:13,} {limit:12,} {limit - worst:12,}")
         if worst > limit:
             errors.append(f"pool {pool.lower()}: worst case {worst:,} B exceeds its limit {limit:,} B")
+        if v.get(f"RUBI_WORST_{pool}") != worst:
+            errors.append(f"RUBI_WORST_{pool} is {v.get(f'RUBI_WORST_{pool}')}, but its items add up to {worst:,} B")
 
-    checks = {k: val for k, val in v.items() if k.startswith("RUBI_CHECK_")}
-    for name, val in sorted(checks.items()):
+    for name, val in sorted((k, x) for k, x in v.items() if k.startswith("RUBI_CHECK_")):
         print(f"  {name} = {val:,}")
         if val < 0:
             errors.append(f"{name} is {val:,}: the inequality it states does not hold")
 
     sites = scan_sources(args.root)
-    print(f"\n  allocation sites: {sum(1 for s in sites if s[3])} in the wrappers")
+    print(f"\n  allocation sites in the sources: {sum(1 for s in sites if s[3])} in the wrappers")
     for rel, n, call, ok in sites:
         if not ok:
             errors.append(f"{rel}:{n}: {call} outside the ledger's wrappers ({', '.join(sorted(WRAPPERS))})")
+
+    for spec in args.objects:
+        name, _, d = spec.partition("=")
+        hits = scan_objects(args.nm, Path(d))
+        n = len(list(Path(d).glob("*.o")))
+        print(f"  {name}: {n} objects checked in {d}")
+        if n == 0:
+            errors.append(f"{name}: no objects in {d}")
+        for o, found in hits:
+            errors.append(f"{o}: references {', '.join(found)} outside the wrappers ({', '.join(sorted(WRAPPER_OBJECTS))})")
 
     if args.module:
         print("\n  module       load peak (max(file, _end), 256 B)   declared")
