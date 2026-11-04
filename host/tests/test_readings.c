@@ -125,6 +125,9 @@ static void test_plan(void)
     /* a full line that is not the text's widest does not join (core/textjoin.h): a range ends after it */
     cuts("今日は学校へ行って、それから図書\n館で本を読んだ。それから図書館で本を読んで帰った。", 0,
          "今日は学校へ行って、それから図書\n|館で本を読んだ。|それから図書館で本を読んで帰った。");
+    /* a break that joins in the whole text but not in the view up to a clause's space right after it (the line after
+     * the break has no character before the cut): no cut there (joins_kept), the range keeps the whole text's join */
+    cuts("今日は学校へ行って本\n 図書館で本を読んだ。", 8, "今日は学校へ行って本\n 図書館で本を読んだ。");
     /* nothing to cut */
     cuts("ケーキ", 0, "ケーキ");
     {
@@ -231,6 +234,62 @@ static void test_cases(void)
     CHECK(pages >= 5);
 }
 
+/* The store's bounds (ui/readings.c keep_range, rubi_readings_copy) on heap blocks of exactly their size, so that
+ * ASan sees a write past them (audit-rubipsp-dict finding 2). */
+static void test_store_bounds(void)
+{
+    const char *one = "窓の外では、桜の花びらが静かに散っていた。"; /* one range, 66 B of readings */
+    const char *page = "今日は学校へ行って、それから図書館で本を読んだ。「明日も晴れるといいね」と彼女は言った。"
+                       "窓の外では、桜の花びらが静かに散っていた。";
+    char want[4096], got[4096];
+    size_t small = sizeof(RubiReadings) + 64, len = strlen(page);
+    RubiReadings *r = malloc(small), *big = malloc(sizeof(RubiReadings) + 4096), *cut, *again;
+    RubiReadingsIter it;
+    RubiReading rd;
+    CHECK(r && big);
+    if (!r || !big)
+        return;
+    /* a range whose readings do not fit the pool: OVERFLOW, nothing written past the block, nothing shown */
+    CHECK(rubi_readings_plan(r, small, one, strlen(one), 0) == 0 && r->n_ranges == 1);
+    CHECK(run_all(r, one, NULL, NULL, NULL) == 0);
+    CHECK(r->ranges[0].state == RUBI_RANGE_OVERFLOW && r->pool_used <= r->pool_size);
+    rubi_readings_iter(&it, r);
+    CHECK(!rubi_readings_next(&it, &rd));
+    /* a page computed in a big store, copied into a small one that drops its last ranges (they are pending there),
+     * then into a big one again, where they are computed again: the whole page's readings */
+    CHECK(whole(page, want, sizeof(want)) > 0);
+    CHECK(rubi_readings_plan(big, sizeof(RubiReadings) + 4096, page, len, 0) == 0);
+    CHECK(run_all(big, page, NULL, NULL, NULL) == 0);
+    shown(big, page, got, sizeof(got));
+    CHECK(!strcmp(got, want) && big->n_ranges >= 3 && big->pool_used > 100);
+    {
+        size_t cap = sizeof(RubiReadings) + 100; /* room for the first ranges' readings, not the last's */
+        int pending = 0;
+        cut = malloc(cap);
+        again = malloc(sizeof(RubiReadings) + 4096);
+        CHECK(cut && again);
+        if (cut && again) {
+            CHECK(rubi_readings_copy(cut, cap, big) == 0);
+            CHECK(cut->pool_used <= cut->pool_size && cut->pool_size == 100);
+            for (int i = 0; i < cut->n_ranges; i++)
+                pending += cut->ranges[i].state == RUBI_RANGE_PENDING;
+            CHECK(pending >= 1 && !rubi_readings_done(cut));
+            shown(cut, page, got, sizeof(got));
+            CHECK(got[0] && !strncmp(want, got, strlen(got)) && strcmp(want, got)); /* a strict prefix */
+            CHECK(rubi_readings_copy(again, sizeof(RubiReadings) + 4096, cut) == 0);
+            CHECK(run_all(again, page, NULL, NULL, NULL) == 0);
+            shown(again, page, got, sizeof(got));
+            CHECK(!strcmp(got, want));
+            /* a cap below the header: refused */
+            CHECK(rubi_readings_copy(cut, sizeof(RubiReadings) - 1, big) == -1);
+        }
+        free(cut);
+        free(again);
+    }
+    free(r);
+    free(big);
+}
+
 static void test_misuse(void)
 {
     RubiReadings *r = (RubiReadings *)store_mem;
@@ -269,6 +328,7 @@ int main(int argc, char **argv)
     open_dict();
     test_plan();
     test_cases();
+    test_store_bounds();
     test_misuse();
     rubi_dict_close(&dict);
     CHECK(fake_sceio.open_now == 0);

@@ -491,6 +491,62 @@ static void test_damage(void)
     rmdir(dict);
 }
 
+/* The body with config.ini warnings and the long entry: the warnings keep their room at their longest and stay whole,
+ * the definition is clipped with Rubi's mark, its kanji lines kept (audit-rubipsp-dict finding 2). */
+static void test_warnings_room(void)
+{
+    VjoConfig cfg;
+    RubiDict d;
+    RubiDictLookup l;
+    VjoArena ba;
+    VjoStyled body;
+    RubiDictStyle st = {16, 12, 1, 0, 1};
+    static char shown[16384];
+    size_t n = 0;
+    config(&cfg, data_dir, "plaintext.vjdict,vndb-names.vjdict");
+    cfg.n_warnings = VJO_CONFIG_MAX_WARNINGS;
+    for (int i = 0; i < VJO_CONFIG_MAX_WARNINGS; i++) {
+        memset(cfg.warnings[i], 'a' + i, sizeof(cfg.warnings[i]) - 1);
+        cfg.warnings[i][sizeof(cfg.warnings[i]) - 1] = 0;
+    }
+    fake_sceio_reset();
+    CHECK(rubi_dict_open(&d, block, sizeof(block), &cfg) == VJO_OK);
+    CHECK(rubi_dict_lookup(&d, "長文", 1, 0, &l) == VJO_OK && l.found);
+    vjo_arena_init(&ba, body_mem[0], sizeof(body_mem[0]));
+    CHECK(vjo_styled_init(&body, &ba, VJO_BODY_UNITS, VJO_BODY_SPANS) == 0);
+    rubi_dict_body(&d, &body, &st);
+    CHECK(!body.truncated && body.len <= VJO_BODY_UNITS);
+    /* the body as UTF-8, BMP only here */
+    for (uint32_t i = 0; i < body.len && n + 4 < sizeof(shown); i++) {
+        uint32_t cp = body.text[i];
+        if (cp < 0x80) {
+            shown[n++] = (char)cp;
+        } else if (cp < 0x800) {
+            shown[n++] = (char)(0xC0 | cp >> 6);
+            shown[n++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            shown[n++] = (char)(0xE0 | cp >> 12);
+            shown[n++] = (char)(0x80 | (cp >> 6 & 0x3F));
+            shown[n++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    shown[n] = 0;
+    CHECK(strstr(shown, "…") != NULL);                                          /* clipped */
+    CHECK(strstr(shown, "長=long") && strstr(shown, "文=sentence"));            /* its kanji lines whole */
+    for (int i = 0; i < VJO_CONFIG_MAX_WARNINGS; i++) {                         /* every warning whole */
+        char line[128];
+        snprintf(line, sizeof(line), "config.ini: %s", cfg.warnings[i]);
+        CHECK(strstr(shown, line) != NULL);
+    }
+    {
+        char last[128];
+        snprintf(last, sizeof(last), "config.ini: %s", cfg.warnings[VJO_CONFIG_MAX_WARNINGS - 1]);
+        CHECK(n >= strlen(last) && !strcmp(shown + n - strlen(last), last)); /* the body ends with the last one */
+    }
+    rubi_dict_close(&d);
+    CHECK(fake_sceio.open_now == 0);
+}
+
 static void test_faults(void)
 {
     VjoConfig cfg;
@@ -595,9 +651,34 @@ static void test_faults(void)
         CHECK(rubi_dict_lookup(&d, text, 2, strlen(text), &l) == VJO_OK && !l.found && l.io.reads == 0);
         CHECK(rubi_dict_lookup(&d, "", 3, 0, &l) == VJO_OK && !l.found);
         rubi_dict_close(&d);
-        /* a block that is too small or misaligned */
+        /* a block that is too small or misaligned; then every call on the unopened d is safe, the log line too
+         * (audit-rubipsp-dict finding 1: it read d->cfg) */
         CHECK(rubi_dict_open(&d, block, 16 * 1024, &cfg) == VJO_E_OOM);
         CHECK(rubi_dict_open(&d, block + 4, sizeof(block) - 8, &cfg) == VJO_E_OOM);
+        CHECK(rubi_dict_lookup(&d, text, 4, 0, &l) == VJO_E_PARSE && !l.found);
+        {
+            char line[256];
+            VjoArena ba;
+            VjoStyled body;
+            RubiDictStyle st = {16, 12, 1, 0, 1};
+            int n = rubi_dict_log_line(&d, &l, line, sizeof(line));
+            CHECK(n > 0 && (size_t)n == strlen(line) && strstr(line, "not open") && strstr(line, "rc=-104"));
+            CHECK(rubi_dict_missing(&d, name, sizeof(name)) == -1 && !rubi_dict_entries(&d) && !rubi_dict_platform(&d));
+            vjo_arena_init(&ba, body_mem[0], sizeof(body_mem[0]));
+            CHECK(vjo_styled_init(&body, &ba, VJO_BODY_UNITS, VJO_BODY_SPANS) == 0);
+            rubi_dict_body(&d, &body, &st);
+            CHECK(body.len == 0);
+            /* and after a close */
+            CHECK(rubi_dict_open(&d, block, sizeof(block), &cfg) == VJO_OK);
+            CHECK(rubi_dict_lookup(&d, text, 5, 0, &l) == VJO_OK && l.found);
+            rubi_dict_close(&d);
+            CHECK(rubi_dict_lookup(&d, text, 5, 0, &l) == VJO_E_PARSE);
+            n = rubi_dict_log_line(&d, &l, line, sizeof(line));
+            CHECK(n > 0 && strstr(line, "not open"));
+            /* a line cut at its buffer: the bytes written */
+            CHECK(rubi_dict_log_line(&d, &l, line, 8) == 7 && strlen(line) == 7);
+            CHECK(rubi_dict_log_line(&d, &l, line, 0) == 0);
+        }
         CHECK(fake_sceio.open_now == 0);
     }
 }
@@ -616,6 +697,7 @@ int main(int argc, char **argv)
     strcat(tmp_dir, "/");
     test_cases();
     test_parity();
+    test_warnings_room();
     test_faults();
     test_damage();
     tmp_dir[strlen(tmp_dir) - 1] = 0;

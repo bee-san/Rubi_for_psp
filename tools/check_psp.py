@@ -47,9 +47,10 @@ THREAD_CREATE = re.compile(r"rubi_thread_create(?:_in)?\s*\(\s*[A-Z0-9_]+\s*,\s*
 SYSLIB_NIDS = {"module_start": 0xD632ACDB, "module_stop": 0xCEE8593C, "module_info": 0xF01D73A7,
                "module_start_thread_parameter": 0x0F7C276C}
 
-# Indirect calls, by caller (its name without GCC's .isra/.part/.constprop suffixes): the functions each may call
-# through a pointer. An indirect call not listed fails the chain check (its depth would be unknown); add its targets
-# here when you add one.
+# Indirect calls, by caller: the functions each may call through a pointer. A caller is named by its name without GCC's
+# .isra/.part/.constprop suffixes; a static one may be named with its file too ("file.c:name"), which is then matched
+# first, so that another file's static function of the same name is not taken for it. An indirect call not listed fails
+# the chain check (its depth would be unknown); add its targets here when you add one.
 INDIRECT = {
     "rubi_probe": ["query", "total_free", "max_free", "line"],
     "rubi_probe_is_ppsspp": ["query"],
@@ -60,23 +61,24 @@ INDIRECT = {
     "free_line": ["total_free", "max_free"],
     # The dictionary (ui/dict.c, ui/readings.c): Rubi's core/local_dict.c calls VjoPlatform.file_open and the VjoFile
     # callbacks, which are ui/dict_io.c's on the PSP; ui/ calls VjoPlatform.now_us.
-    "open_file": ["io_open"],
-    "cached_page": ["io_read"],
-    "read_entry": ["io_read"],
+    "local_dict.c:open_file": ["io_open"],
+    "local_dict.c:cached_page": ["io_read"],
+    "local_dict.c:read_entry": ["io_read"],
     "vjo_local_read_page": ["io_read", "io_close"],
-    "close_dictionaries": ["io_close"],
+    "local_dict.c:close_dictionaries": ["io_close"],
     "vjo_local_session_close": ["io_close"],
     "rubi_dict_lookup": ["io_now_us"],
     "rubi_readings_step": ["io_now_us"],
-    # Rubi's core/sentence_reading.c: the caller's stop callback (VjoReadingStats.stopped: the self-test's stopper),
-    # its trace callback (never set on the PSP: no call), and core/sentence_reading.c's and core/furigana.c's tables
-    # of the readings that change with conjugation (kuru, ii, yuku: leaves)
-    "stopping": ["stopper"],
-    "parse": [],
-    "word_rubies": ["kuru", "ii", "yuku"],
+    # Rubi's core/sentence_reading.c: the caller's stop callback (VjoReadingStats.stopped: the self-test's stopper; the
+    # UI module adds its own), also in parse in case GCC inlines stopping there; parse's trace callback (never set on
+    # the PSP: no call); and core/sentence_reading.c's and core/furigana.c's tables of the readings that change with
+    # conjugation (kuru, ii, yuku: leaves)
+    "sentence_reading.c:stopping": ["stopper"],
+    "sentence_reading.c:parse": ["stopper"],
+    "sentence_reading.c:word_rubies": ["kuru", "ii", "yuku"],
     "vjo_furigana_rubies": ["kuru", "ii", "yuku"],
     # the dictionary's self-test (ui/dict_selftest.c): its log callback, ui/dicttest/main.c's
-    "say": ["log_line"],
+    "dict_selftest.c:say": ["log_line"],
 }
 # Recursion the code bounds itself, by the function's .ci title suffix: how many calls of itself may nest inside its
 # first one. Any other recursion fails the chain check.
@@ -126,6 +128,16 @@ def bare(name):
     return re.sub(r"\.(isra|part|constprop|cold|lto_priv)(\.\d+)?", "", name)
 
 
+def indirect_targets(caller):
+    """INDIRECT's targets for the function titled caller ("path/file.c:name" for a static one), or None: an entry named
+    by its file and name first, then one by its name alone."""
+    b = bare(caller)
+    for key, targets in INDIRECT.items():
+        if ":" in key and (b.endswith("/" + key) or b == key):
+            return targets
+    return INDIRECT.get(b.split(":")[-1])
+
+
 def recursion_limit(title):
     for suffix, limit in RECURSION.items():
         if bare(title).endswith("/" + suffix) or bare(title) == suffix:
@@ -138,11 +150,11 @@ def worst_chain(fn, graph, stack=()):
     size, edges, _, by_name = graph
     title = fn if fn in size else by_name.get(fn, fn)
     if title == "__indirect_call":
-        caller = bare(stack[-1].split(":")[-1]) if stack else ""
-        if caller not in INDIRECT:
+        targets = indirect_targets(stack[-1]) if stack else None
+        if targets is None:
             raise ValueError("an indirect call not in check_psp.py's INDIRECT: " + " -> ".join(stack))
         best = (0, False, [])
-        for target in INDIRECT[caller]:
+        for target in targets:
             d, fw, p = worst_chain(target, graph, stack)
             if d >= best[0]:
                 best = (d, best[1] or fw, p)

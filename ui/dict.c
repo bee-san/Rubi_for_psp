@@ -244,7 +244,12 @@ int rubi_dict_log_line(const RubiDict *d, const RubiDictLookup *l, char *out, si
     const VjoEntry *e = rubi_dict_entries(d) ? &o->list.entries[0] : NULL;
     const char *text = d->text ? d->text : "";
     size_t len = strlen(text);
-    int files = vjo_local_names_count(d->cfg->local_dictionaries), page = o->page;
+    int files, page = o->page, n;
+    if (!d->open || !d->cfg) { /* a failed open or after the close: the lookup's rc, nothing else to say */
+        n = vjo_snprintf(out, cap, "lookup: the dictionary is not open, rc=%d", l ? l->rc : 0);
+        return n < 0 || !cap ? 0 : (size_t)n >= cap ? (int)cap - 1 : n;
+    }
+    files = vjo_local_names_count(d->cfg->local_dictionaries);
     int file = files == 1 ? 1 : o->pages && page >= 0 && page < o->pages->count ? o->pages->page[page].dict + 1 : 0;
     query[0] = head[0] = reading[0] = source[0] = rank[0] = 0;
     if (d->cursor <= len)
@@ -262,7 +267,7 @@ int rubi_dict_log_line(const RubiDict *d, const RubiDictLookup *l, char *out, si
         vjo_snprintf(dict, sizeof(dict), "%d/%d", file, files);
     else
         vjo_snprintf(dict, sizeof(dict), "?/%d", files);
-    int n = vjo_snprintf(out, cap,
+    n = vjo_snprintf(out, cap,
                         "lookup cursor at %u: %d chars, dictionary %s, page %d/%d, %u reads %u B, rc=%d, %u ms; "
                         "\"%s\" -> %s%s%s%s%s%s%s%s; reads %u ms, %u seeks, arena %u/%u B",
                         (unsigned)d->cursor, l->chars, dict, page + 1, vjo_overlay_page_count(o), (unsigned)l->io.reads,
