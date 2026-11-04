@@ -1,0 +1,8 @@
+[submodule "third_party/Rubi_for_vita"]
+	path = third_party/Rubi_for_vita
+	url = https://github.com/bee-san/Rubi_for_vita.git
+	shallow = true
+[submodule "third_party/vita-vn-ocr"]
+	path = third_party/vita-vn-ocr
+	url = https://github.com/bee-san/vita-vn-ocr.git
+	shallow = true

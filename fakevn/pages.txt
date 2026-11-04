@@ -1,0 +1,5 @@
+# fakevn's pages: one page per line, UTF-8; tools/gen_fakevn_pages.py writes them as CP932 into pages.h.
+今日は学校へ行って、それから図書館で本を読んだ。
+「明日も晴れるといいね」と彼女は言った。
+窓の外では、桜の花びらが静かに散っていた。
+食べられなかったケーキは、冷蔵庫にしまっておこう。
