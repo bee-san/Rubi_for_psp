@@ -1,6 +1,6 @@
 # Rubi for PSP
 
-[![Discord](https://img.shields.io/discord/754001738184392704?logo=discord&label=Discord)](https://discord.skerritt.blog)
+[![Discord](https://img.shields.io/discord/754001738184392704?logo=discord&label=Discord)](https://characterdictionary.tokyo/discord)
 
 Rubi for PSP reads a PSP game's Japanese text and shows a reading overlay on top of the game: the text with
 furigana, the dictionary entry of the word under the cursor, d-pad and analog navigation, and one button to
